@@ -81,6 +81,8 @@ object AudioExporter {
         pitchHalves: Int,
         bitrateSourceUri: Uri = sourceUri,
         preferredBitrate: Int? = null,
+        clipStartMs: Int = 0,
+        clipEndMs: Int? = null,
     ): File {
         val opusAvailable = hasOpusEncoder()
         val sourceExtension = inputName.substringAfterLast('.', "").lowercase(Locale.ROOT)
@@ -104,7 +106,20 @@ object AudioExporter {
             setSpeed(1f)
             setPitch(2f.pow(pitchHalves.coerceIn(-24, 24) / 24f))
         }
-        val editedMediaItem = EditedMediaItem.Builder(MediaItem.fromUri(sourceUri))
+        val clippedSource = MediaItem.Builder()
+            .setUri(sourceUri)
+            .setClippingConfiguration(
+                MediaItem.ClippingConfiguration.Builder()
+                    .setStartPositionMs(clipStartMs.coerceAtLeast(0).toLong())
+                    .apply {
+                        clipEndMs?.takeIf { it > clipStartMs }?.let {
+                            setEndPositionMs(it.toLong())
+                        }
+                    }
+                    .build(),
+            )
+            .build()
+        val editedMediaItem = EditedMediaItem.Builder(clippedSource)
             .setRemoveVideo(true)
             .setEffects(Effects(listOf(centerProcessor, sonicProcessor), emptyList()))
             .build()
@@ -181,6 +196,8 @@ object AudioExporter {
         vocalsGain: Float,
         pitchHalves: Int,
         outputDirectory: File,
+        clipStartMs: Int = 0,
+        clipEndMs: Int? = null,
     ): File {
         outputDirectory.mkdirs()
         val outputFile = File.createTempFile(
@@ -197,7 +214,20 @@ object AudioExporter {
                 setSpeed(1f)
                 setPitch(2f.pow(pitchHalves.coerceIn(-24, 24) / 24f))
             }
-            return EditedMediaItem.Builder(MediaItem.fromUri(uri))
+            val clippedSource = MediaItem.Builder()
+                .setUri(uri)
+                .setClippingConfiguration(
+                    MediaItem.ClippingConfiguration.Builder()
+                        .setStartPositionMs(clipStartMs.coerceAtLeast(0).toLong())
+                        .apply {
+                            clipEndMs?.takeIf { it > clipStartMs }?.let {
+                                setEndPositionMs(it.toLong())
+                            }
+                        }
+                        .build(),
+                )
+                .build()
+            return EditedMediaItem.Builder(clippedSource)
                 .setRemoveVideo(true)
                 .setEffects(Effects(listOf(gainProcessor, pitchProcessor), emptyList()))
                 .build()

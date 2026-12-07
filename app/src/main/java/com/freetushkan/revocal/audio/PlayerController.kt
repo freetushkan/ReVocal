@@ -31,6 +31,8 @@ class PlayerController(context: Context) {
     private var onPreparedCallback: (() -> Unit)? = null
     private var onPlaybackErrorCallback: ((androidx.media3.common.PlaybackException) -> Unit)? = null
     private var currentDurationMs = 0
+    private var playbackRequested = false
+    private var playerGeneration = 0L
     private var currentPitchHalves = 0
     private var currentVocalReduction = DEFAULT_VOCAL_REDUCTION
     private var musicVolume = 1f
@@ -42,7 +44,7 @@ class PlayerController(context: Context) {
         get() = player?.isPlaying == true
 
     val playWhenReady: Boolean
-        get() = player?.playWhenReady == true
+        get() = playbackRequested
 
     val positionMs: Int
         get() {
@@ -66,33 +68,36 @@ class PlayerController(context: Context) {
     fun open(
         uri: String,
         startPositionMs: Int = 0,
-        playWhenReady: Boolean = true,
+        playWhenReady: Boolean = false,
         onError: ((androidx.media3.common.PlaybackException) -> Unit)? = null,
         onPrepared: () -> Unit,
     ) {
+        playbackRequested = playWhenReady
         currentUri = uri
         currentVocalsUri = null
         onPreparedCallback = onPrepared
         onPlaybackErrorCallback = onError
-        createPlayer(uri, startPositionMs, playWhenReady)
+        createPlayer(uri, startPositionMs)
     }
 
     fun openStems(
         musicUri: String,
         vocalsUri: String,
         startPositionMs: Int = 0,
-        playWhenReady: Boolean = true,
+        playWhenReady: Boolean = false,
         onError: ((androidx.media3.common.PlaybackException) -> Unit)? = null,
         onPrepared: () -> Unit,
     ) {
+        playbackRequested = playWhenReady
         currentUri = musicUri
         currentVocalsUri = vocalsUri
         onPreparedCallback = onPrepared
         onPlaybackErrorCallback = onError
-        createStemPlayers(musicUri, vocalsUri, startPositionMs, playWhenReady)
+        createStemPlayers(musicUri, vocalsUri, startPositionMs)
     }
 
-    private fun createPlayer(uri: String, startPositionMs: Int, playWhenReady: Boolean) {
+    private fun createPlayer(uri: String, startPositionMs: Int) {
+        val generation = ++playerGeneration
         releasePlayers()
         currentDurationMs = 0
         centerProcessor.setIntensity(currentVocalReduction)
@@ -100,12 +105,15 @@ class PlayerController(context: Context) {
         player = buildPlayer(
             uri,
             clampPlaybackPosition(startPositionMs.toLong()).toInt(),
+            generation = generation,
             applyCenterProcessor = true,
         ) { exo ->
-            currentDurationMs = readDuration(exo)
-            exo.volume = 1f
-            exo.playWhenReady = playWhenReady
-            onPreparedCallback?.invoke()
+            if (generation == playerGeneration && exo === player) {
+                currentDurationMs = readDuration(exo)
+                exo.volume = 1f
+                exo.playWhenReady = playbackRequested
+                onPreparedCallback?.invoke()
+            }
         }
     }
 
@@ -113,8 +121,8 @@ class PlayerController(context: Context) {
         musicUri: String,
         vocalsUri: String,
         startPositionMs: Int,
-        playWhenReady: Boolean,
     ) {
+        val generation = ++playerGeneration
         releasePlayers()
         currentDurationMs = 0
         var musicReady = false
@@ -122,7 +130,7 @@ class PlayerController(context: Context) {
         var started = false
 
         fun startWhenBothReady() {
-            if (!musicReady || !vocalsReady || started) return
+            if (generation != playerGeneration || !musicReady || !vocalsReady || started) return
             val music = player ?: return
             val vocals = vocalPlayer ?: return
             started = true
@@ -135,18 +143,23 @@ class PlayerController(context: Context) {
             vocals.seekTo(start)
             music.volume = musicVolume
             vocals.volume = vocalsVolume
-            music.playWhenReady = playWhenReady
-            vocals.playWhenReady = playWhenReady
+            val shouldPlay = playbackRequested
+            music.playWhenReady = shouldPlay
+            vocals.playWhenReady = shouldPlay
             onPreparedCallback?.invoke()
         }
 
-        player = buildPlayer(musicUri, startPositionMs, applyCenterProcessor = false) {
-            musicReady = true
-            startWhenBothReady()
+        player = buildPlayer(musicUri, startPositionMs, generation, applyCenterProcessor = false) { exo ->
+            if (generation == playerGeneration && exo === player) {
+                musicReady = true
+                startWhenBothReady()
+            }
         }
-        vocalPlayer = buildPlayer(vocalsUri, startPositionMs, applyCenterProcessor = false) {
-            vocalsReady = true
-            startWhenBothReady()
+        vocalPlayer = buildPlayer(vocalsUri, startPositionMs, generation, applyCenterProcessor = false) { exo ->
+            if (generation == playerGeneration && exo === vocalPlayer) {
+                vocalsReady = true
+                startWhenBothReady()
+            }
         }
         startWhenBothReady()
     }
@@ -154,6 +167,7 @@ class PlayerController(context: Context) {
     private fun buildPlayer(
         uri: String,
         startPositionMs: Int,
+        generation: Long,
         applyCenterProcessor: Boolean,
         onReady: (ExoPlayer) -> Unit,
     ): ExoPlayer {
@@ -180,6 +194,9 @@ class PlayerController(context: Context) {
         var prepared = false
         exo.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
+                if (generation != playerGeneration ||
+                    (exo !== player && exo !== vocalPlayer)
+                ) return
                 if (playbackState == Player.STATE_READY && !prepared) {
                     prepared = true
                     onReady(exo)
@@ -191,6 +208,9 @@ class PlayerController(context: Context) {
             }
 
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                if (generation != playerGeneration ||
+                    (exo !== player && exo !== vocalPlayer)
+                ) return
                 Log.e(TAG, "Could not play audio source.", error)
                 onPlaybackErrorCallback?.invoke(error)
             }
@@ -209,7 +229,8 @@ class PlayerController(context: Context) {
 
     fun togglePlayPause() {
         val master = player ?: return
-        val shouldPlay = !master.playWhenReady
+        val shouldPlay = !playbackRequested
+        playbackRequested = shouldPlay
         if (shouldPlay) {
             val current = master.currentPosition
             val end = playbackLoopEndMs.toLong().coerceAtMost(
@@ -226,6 +247,7 @@ class PlayerController(context: Context) {
     }
 
     fun pause() {
+        playbackRequested = false
         player?.pause()
         vocalPlayer?.pause()
     }
@@ -300,17 +322,19 @@ class PlayerController(context: Context) {
         val uri = currentUri ?: return
 
         val position = positionMs
-        val resumePlayback = activePlayer.playWhenReady &&
+        playbackRequested = playbackRequested &&
             activePlayer.playbackState != Player.STATE_ENDED
         val vocalsUri = currentVocalsUri
         if (vocalsUri != null) {
-            createStemPlayers(uri, vocalsUri, position, resumePlayback)
+            createStemPlayers(uri, vocalsUri, position)
         } else {
-            createPlayer(uri, position, resumePlayback)
+            createPlayer(uri, position)
         }
     }
 
     fun release() {
+        playbackRequested = false
+        playerGeneration++
         releasePlayers()
         currentUri = null
         currentVocalsUri = null

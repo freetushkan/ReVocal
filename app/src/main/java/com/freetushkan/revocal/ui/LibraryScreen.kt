@@ -18,23 +18,21 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -56,7 +54,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.freetushkan.revocal.R
-import com.freetushkan.revocal.data.AccentPalette
+import com.freetushkan.revocal.audio.AiQueueStatus
+import com.freetushkan.revocal.audio.AiQueueTask
 import com.freetushkan.revocal.data.AppLanguage
 import com.freetushkan.revocal.data.Track
 import com.freetushkan.revocal.data.TrackSortOrder
@@ -70,19 +69,16 @@ import java.util.Date
 @Composable
 fun LibraryScreen(
     language: AppLanguage,
-    onLanguageChange: (AppLanguage) -> Unit,
-    accentPalette: AccentPalette,
-    onAccentChange: (AccentPalette) -> Unit,
     history: List<Track>,
     historySortOrder: TrackSortOrder,
+    aiQueue: List<AiQueueTask>,
     onHistorySortOrderChange: (TrackSortOrder) -> Unit,
     onPickFile: () -> Unit,
     onOpenTrack: (Track) -> Unit,
     onDeleteFromHistory: (String) -> Unit,
+    onOpenSettings: () -> Unit,
 ) {
     val context = LocalContext.current
-    var languageMenuExpanded by remember { mutableStateOf(false) }
-    var accentDialogExpanded by remember { mutableStateOf(false) }
     var sortMenuExpanded by remember { mutableStateOf(false) }
     var trackPendingDelete by remember { mutableStateOf<Track?>(null) }
 
@@ -109,43 +105,6 @@ fun LibraryScreen(
         )
     }
 
-    if (accentDialogExpanded) {
-        AlertDialog(
-            onDismissRequest = { accentDialogExpanded = false },
-            title = { Text(context.getString(R.string.accent_color)) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    AccentPalette.entries.forEach { palette ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth().clickable {
-                                onAccentChange(palette)
-                                accentDialogExpanded = false
-                            }.padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RadioButton(
-                                selected = accentPalette == palette,
-                                onClick = {
-                                    onAccentChange(palette)
-                                    accentDialogExpanded = false
-                                },
-                            )
-                            Surface(color = palettePreviewColor(palette), shape = CircleShape,
-                                modifier = Modifier.size(22.dp)) {}
-                            Spacer(Modifier.width(12.dp))
-                            Text(context.getString(accentLabel(palette)))
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { accentDialogExpanded = false }) {
-                    Text(context.getString(R.string.close))
-                }
-            },
-        )
-    }
-
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
@@ -161,47 +120,10 @@ fun LibraryScreen(
                     containerColor = Color.Transparent,
                 ),
                 actions = {
-                    IconButton(onClick = { accentDialogExpanded = true }) {
-                        Icon(Icons.Default.Palette, contentDescription = context.getString(R.string.appearance),
-                            tint = MaterialTheme.colorScheme.primary)
-                    }
-                    IconButton(onClick = { languageMenuExpanded = true }) {
+                    IconButton(onClick = onOpenSettings) {
                         Icon(
-                            imageVector = Icons.Default.Language,
-                            contentDescription = context.getString(R.string.change_language),
-                            tint = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = languageMenuExpanded,
-                        onDismissRequest = { languageMenuExpanded = false },
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text(context.getString(R.string.system_language)) },
-                            onClick = {
-                                languageMenuExpanded = false
-                                onLanguageChange(AppLanguage.SYSTEM)
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(context.getString(R.string.english)) },
-                            onClick = {
-                                languageMenuExpanded = false
-                                onLanguageChange(AppLanguage.ENGLISH)
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(context.getString(R.string.russian)) },
-                            onClick = {
-                                languageMenuExpanded = false
-                                onLanguageChange(AppLanguage.RUSSIAN)
-                            },
-                        )
-                    }
-                    IconButton(onClick = onPickFile) {
-                        Icon(
-                            imageVector = Icons.Default.Add,
-                            contentDescription = context.getString(R.string.choose_audio_file),
+                            imageVector = Icons.Default.Settings,
+                            contentDescription = context.getString(R.string.settings),
                             tint = MaterialTheme.colorScheme.primary,
                         )
                     }
@@ -248,13 +170,13 @@ fun LibraryScreen(
                         Spacer(Modifier.width(12.dp))
                         Column {
                             Text(
-                                text = context.getString(R.string.vocal_removal_studio),
+                                text = context.getString(R.string.revocal_description),
                                 color = Color.White,
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
-                                text = context.getString(R.string.live_center_channel_reduction),
+                                text = context.getString(R.string.revocal_main_functions),
                                 color = Color.White.copy(alpha = 0.75f),
                                 style = MaterialTheme.typography.bodySmall,
                             )
@@ -278,6 +200,96 @@ fun LibraryScreen(
                             context.getString(R.string.choose_audio_file),
                             fontWeight = FontWeight.SemiBold,
                         )
+                    }
+                }
+            }
+
+            if (aiQueue.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = context.getString(R.string.ai_processing_queue),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            aiQueue.forEachIndexed { index, task ->
+                                val taskTrack = history.firstOrNull { it.uri == task.uri }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth()
+                                        .clickable(enabled = taskTrack != null) {
+                                            taskTrack?.let(onOpenTrack)
+                                        },
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                        modifier = Modifier.size(38.dp),
+                                    ) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier.fillMaxSize(),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.MusicNote,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(19.dp),
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = task.title,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        when (task.status) {
+                                            AiQueueStatus.PROCESSING -> {
+                                                Text(
+                                                    text = context.getString(R.string.ai_queue_processing),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                )
+                                                LinearProgressIndicator(
+                                                    progress = { task.progress.coerceIn(0f, 1f) },
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                )
+                                            }
+                                            AiQueueStatus.FINALIZING -> {
+                                                Text(
+                                                    text = context.getString(R.string.ai_queue_finalizing),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                )
+                                            }
+                                            AiQueueStatus.WAITING -> {
+                                                val ahead = aiQueue.take(index)
+                                                    .count { it.status == AiQueueStatus.WAITING }
+                                                Text(
+                                                    text = context.getString(R.string.ai_waiting_in_queue, ahead + 1),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -344,6 +356,7 @@ fun LibraryScreen(
                         historySortOrder = historySortOrder,
                         onClick = { onOpenTrack(track) },
                         onDelete = { trackPendingDelete = track },
+                        deleteEnabled = aiQueue.none { it.uri == track.uri },
                     )
                 }
             }
@@ -360,6 +373,7 @@ private fun HistoryItem(
     historySortOrder: TrackSortOrder,
     onClick: () -> Unit,
     onDelete: () -> Unit,
+    deleteEnabled: Boolean,
 ) {
     val context = LocalContext.current
     Surface(
@@ -412,7 +426,7 @@ private fun HistoryItem(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            IconButton(onClick = onDelete) {
+            IconButton(onClick = onDelete, enabled = deleteEnabled) {
                 Icon(
                     imageVector = Icons.Default.Close,
                     contentDescription = context.getString(R.string.remove_from_history),
@@ -427,22 +441,3 @@ private fun HistoryItem(
 private fun formatDate(ts: Long, language: AppLanguage): String =
     SimpleDateFormat("d MMMM, HH:mm", language.locale()).format(Date(ts))
 
-
-@Composable
-private fun accentLabel(palette: AccentPalette): Int = when (palette) {
-    AccentPalette.SYSTEM -> R.string.accent_system
-    AccentPalette.BLUE -> R.string.accent_blue
-    AccentPalette.PURPLE -> R.string.accent_purple
-    AccentPalette.GREEN -> R.string.accent_green
-    AccentPalette.ORANGE -> R.string.accent_orange
-    AccentPalette.PINK -> R.string.accent_pink
-}
-
-private fun palettePreviewColor(palette: AccentPalette): Color = when (palette) {
-    AccentPalette.SYSTEM -> Color(0xFF607D8B)
-    AccentPalette.BLUE -> Color(0xFF1565C0)
-    AccentPalette.PURPLE -> Color(0xFF6750A4)
-    AccentPalette.GREEN -> Color(0xFF2E7D32)
-    AccentPalette.ORANGE -> Color(0xFFB45309)
-    AccentPalette.PINK -> Color(0xFFAD1457)
-}

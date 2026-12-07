@@ -1,0 +1,217 @@
+package com.freetushkan.revocal.audio
+
+import android.content.Context
+import android.net.Uri
+import android.os.SystemClock
+import androidx.media3.common.util.UnstableApi
+import com.freetushkan.revocal.util.AppLogger
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.util.UUID
+
+enum class AiQueueStatus {
+    WAITING,
+    PROCESSING,
+    FINALIZING,
+}
+
+data class AiQueueTask(
+    val id: String,
+    val uri: String,
+    val title: String,
+    val settingsKey: String,
+    val overlapSeconds: Float,
+    val windowSeconds: Int,
+    val status: AiQueueStatus = AiQueueStatus.WAITING,
+    val progress: Float = 0f,
+    val downloadingModel: Boolean = false,
+    val downloadedBytes: Long = 0L,
+    val downloadTotalBytes: Long = 66_762_795L,
+    val waitingForNetwork: Boolean = false,
+    val threadCount: Int = 0,
+    val previewMusicPath: String? = null,
+    val previewVocalsPath: String? = null,
+    val previewDurationMs: Int = 0,
+)
+
+/**
+ * Owns AI jobs independently of Compose destinations. Navigating away from a player
+ * releases its playback controller, but does not cancel the queued separation job.
+ * The mutex guarantees that only one model inference/encoding operation runs at a time.
+ */
+@UnstableApi
+internal object AiProcessingQueue {
+    private val mutex = Mutex()
+    private val stateLock = Any()
+    private val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val taskJobs = mutableMapOf<String, Job>()
+    private val mutableTasks = MutableStateFlow<List<AiQueueTask>>(emptyList())
+    private val mutableFailures = MutableStateFlow<Map<String, String>>(emptyMap())
+
+    val tasks: StateFlow<List<AiQueueTask>> = mutableTasks.asStateFlow()
+    val failures: StateFlow<Map<String, String>> = mutableFailures.asStateFlow()
+
+    fun enqueue(
+        context: Context,
+        sourceUri: Uri,
+        title: String,
+        settings: AiSeparationSettings,
+        sourceDurationMs: Int,
+    ): String {
+        val uri = sourceUri.toString()
+        val existingTask = synchronized(stateLock) {
+            mutableTasks.value.firstOrNull { it.uri == uri }
+        }
+        if (existingTask != null) return existingTask.id
+
+        val id = UUID.randomUUID().toString()
+        val normalized = AiVocalRemover.normalizeSettings(settings)
+        val task = AiQueueTask(
+            id = id,
+            uri = uri,
+            title = title,
+            settingsKey = AiVocalRemover.settingsKey(normalized),
+            overlapSeconds = normalized.overlapSeconds,
+            windowSeconds = normalized.windowSeconds,
+        )
+        synchronized(stateLock) {
+            mutableTasks.value = mutableTasks.value + task
+            mutableFailures.value = mutableFailures.value - uri
+        }
+
+        val appContext = context.applicationContext
+        val job = workerScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                mutex.withLock {
+                    update(id) { it.copy(status = AiQueueStatus.PROCESSING) }
+                    var computeStartedAtMs = 0L
+                    AiVocalRemover.separate(
+                        context = appContext,
+                        sourceUri = sourceUri,
+                        settings = normalized,
+                        onProgress = { progress ->
+                            if (computeStartedAtMs == 0L) {
+                                computeStartedAtMs = SystemClock.elapsedRealtime()
+                            }
+                            update(id) {
+                                it.copy(
+                                    progress = maxOf(it.progress, progress.coerceIn(0f, 1f)),
+                                    downloadingModel = false,
+                                    waitingForNetwork = false,
+                                )
+                            }
+                        },
+                        onDownloadProgress = { downloaded, total, waiting ->
+                            update(id) {
+                                it.copy(
+                                    downloadedBytes = downloaded,
+                                    downloadTotalBytes = total.coerceAtLeast(AiVocalRemover.MODEL_SIZE_BYTES),
+                                    downloadingModel = downloaded < total,
+                                    waitingForNetwork = waiting,
+                                )
+                            }
+                        },
+                        onPreviewAvailable = { preview ->
+                            update(id) {
+                                it.copy(
+                                    previewMusicPath = preview.music.absolutePath,
+                                    previewVocalsPath = preview.vocals.absolutePath,
+                                    previewDurationMs = preview.durationMs,
+                                )
+                            }
+                        },
+                        onThreadCountSelected = { count ->
+                            update(id) { it.copy(threadCount = count) }
+                        },
+                    )
+
+                    update(id) {
+                        it.copy(status = AiQueueStatus.FINALIZING, progress = 1f)
+                    }
+                    val elapsedMs = if (computeStartedAtMs > 0L) {
+                        (SystemClock.elapsedRealtime() - computeStartedAtMs).coerceAtLeast(1L)
+                    } else {
+                        0L
+                    }
+                    if (elapsedMs > 0L && sourceDurationMs > 0) {
+                        withContext(Dispatchers.IO) {
+                            AiVocalRemover.saveProcessingStats(
+                                context = appContext,
+                                sourceUri = sourceUri,
+                                settings = normalized,
+                                elapsedMs = elapsedMs,
+                                sourceDurationMs = sourceDurationMs,
+                            )
+                        }
+                    }
+                }
+            } catch (error: CancellationException) {
+                AppLogger.i("AI", "Queued separation cancelled: " + title)
+            } catch (error: Exception) {
+                val detail = error.localizedMessage ?: error.javaClass.simpleName
+                AppLogger.e("AI", "Queued separation failed: " + title, error)
+                synchronized(stateLock) {
+                    mutableFailures.value = mutableFailures.value + (uri to detail)
+                }
+            } finally {
+                finish(id)
+            }
+        }
+        synchronized(stateLock) {
+            taskJobs[id] = job
+        }
+        job.start()
+        return id
+    }
+
+    fun cancel(context: Context, taskId: String) {
+        val task = synchronized(stateLock) {
+            mutableTasks.value.firstOrNull { it.id == taskId }
+        } ?: return
+        if (task.downloadingModel) {
+            AiVocalRemover.cancelModelDownload(context.applicationContext)
+        }
+        val job = synchronized(stateLock) { taskJobs[taskId] }
+        job?.cancel(CancellationException("Canceled by user."))
+    }
+
+    fun updateTitle(uri: String, title: String) {
+        synchronized(stateLock) {
+            mutableTasks.value = mutableTasks.value.map { task ->
+                if (task.uri == uri) task.copy(title = title) else task
+            }
+        }
+    }
+
+    fun dismissFailure(uri: String) {
+        synchronized(stateLock) {
+            mutableFailures.value = mutableFailures.value - uri
+        }
+    }
+
+    private fun finish(taskId: String) {
+        synchronized(stateLock) {
+            mutableTasks.value = mutableTasks.value.filterNot { it.id == taskId }
+            taskJobs.remove(taskId)
+        }
+    }
+
+    private fun update(taskId: String, transform: (AiQueueTask) -> AiQueueTask) {
+        synchronized(stateLock) {
+            mutableTasks.value = mutableTasks.value.map { task ->
+                if (task.id == taskId) transform(task) else task
+            }
+        }
+    }
+}

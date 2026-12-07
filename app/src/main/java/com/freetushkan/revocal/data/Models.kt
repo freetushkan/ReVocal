@@ -6,6 +6,8 @@ data class Track(
     val name: String,
     val addedAt: Long,
     val lastOpenedAt: Long = 0L,
+    /** File name of the app-private copy; null for entries created by older app versions. */
+    val internalFileName: String? = null,
 )
 
 enum class TrackSortOrder {

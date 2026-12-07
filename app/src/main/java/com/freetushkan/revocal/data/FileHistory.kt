@@ -24,6 +24,7 @@ class FileHistory(context: Context) {
                     name = o.optString("name", "Audio file"),
                     addedAt = o.optLong("addedAt"),
                     lastOpenedAt = o.optLong("lastOpenedAt", 0L),
+                    internalFileName = o.optString("internalFileName").takeIf { it.isNotBlank() },
                 ).takeIf { it.uri.isNotBlank() }
             }.sortedByDescending { track ->
                 when (sortOrder) {
@@ -40,6 +41,20 @@ class FileHistory(context: Context) {
         val list = all(TrackSortOrder.ADDED).filterNot { it.uri == track.uri }.toMutableList()
         val openedAt = track.lastOpenedAt.takeIf { it > 0L } ?: track.addedAt
         list.add(0, track.copy(lastOpenedAt = openedAt))
+        save(list.take(MAX))
+    }
+
+    fun update(track: Track) {
+        save(all(TrackSortOrder.ADDED).map { existing ->
+            if (existing.uri == track.uri) track else existing
+        })
+    }
+
+    /** Replace a legacy external-URI entry with its app-private copy. */
+    fun replace(oldUri: String, track: Track) {
+        val list = all(TrackSortOrder.ADDED)
+            .map { existing -> if (existing.uri == oldUri) track else existing }
+            .distinctBy { it.uri }
         save(list.take(MAX))
     }
 
@@ -71,13 +86,13 @@ class FileHistory(context: Context) {
     private fun save(list: List<Track>) {
         val arr = JSONArray()
         list.forEach { t ->
-            arr.put(
-                JSONObject()
-                    .put("uri", t.uri)
-                    .put("name", t.name)
-                    .put("addedAt", t.addedAt)
-                    .put("lastOpenedAt", t.lastOpenedAt)
-            )
+            val item = JSONObject()
+                .put("uri", t.uri)
+                .put("name", t.name)
+                .put("addedAt", t.addedAt)
+                .put("lastOpenedAt", t.lastOpenedAt)
+            t.internalFileName?.let { item.put("internalFileName", it) }
+            arr.put(item)
         }
         prefs.edit().putString(KEY_TRACKS, arr.toString()).apply()
     }

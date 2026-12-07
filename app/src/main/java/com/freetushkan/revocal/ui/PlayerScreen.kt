@@ -3,10 +3,12 @@ package com.freetushkan.revocal.ui
 import com.freetushkan.revocal.R
 
 import android.content.ClipData
+import android.content.res.Configuration
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.SystemClock
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -14,21 +16,30 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Forward5
@@ -50,17 +61,18 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.RangeSlider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -72,6 +84,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -79,6 +92,8 @@ import androidx.core.content.FileProvider
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.util.UnstableApi
+import com.freetushkan.revocal.audio.AiProcessingQueue
+import com.freetushkan.revocal.audio.AiQueueStatus
 import com.freetushkan.revocal.audio.AiProcessingStats
 import com.freetushkan.revocal.audio.AiSeparationPreview
 import com.freetushkan.revocal.audio.AiSeparationSettings
@@ -87,11 +102,10 @@ import com.freetushkan.revocal.audio.AiVocalRemover
 import com.freetushkan.revocal.audio.AudioExporter
 import com.freetushkan.revocal.audio.PlayerController
 import com.freetushkan.revocal.data.AppLanguage
+import com.freetushkan.revocal.util.AppLogger
 import java.io.File
 import java.util.Locale
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -109,12 +123,25 @@ fun PlayerScreen(
     language: AppLanguage,
     title: String,
     uri: String,
+    modifier: Modifier = Modifier,
+    visible: Boolean = true,
+    onRenameTrack: (String) -> Unit,
+    onShowNotice: (String, Boolean) -> Unit,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
     val view = LocalView.current
     val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
+    val aiQueueTasks by AiProcessingQueue.tasks.collectAsState()
+    val aiQueueFailures by AiProcessingQueue.failures.collectAsState()
+    val activeQueueTask = aiQueueTasks.firstOrNull { it.uri == uri }
+    var aiQueueTaskId by remember(uri) { mutableStateOf<String?>(null) }
     val controller = remember { PlayerController(context) }
+
+    LaunchedEffect(uri) {
+        AppLogger.i("Player", "Opened audio track: $title")
+    }
 
     var isPlaying by remember { mutableStateOf(false) }
     var positionMs by remember { mutableIntStateOf(0) }
@@ -127,14 +154,12 @@ fun PlayerScreen(
     var reductionIntensity by remember { mutableFloatStateOf(1f) }
     var aiProcessing by remember { mutableStateOf(false) }
     var aiCancelRequested by remember { mutableStateOf(false) }
-    var aiProcessingStartedAtMs by remember { mutableLongStateOf(0L) }
     var aiPreviewMusicFile by remember { mutableStateOf<File?>(null) }
     var aiPreviewVocalsFile by remember { mutableStateOf<File?>(null) }
     var aiPreviewDurationMs by remember { mutableIntStateOf(0) }
     var aiPreviewActive by remember { mutableStateOf(false) }
     var aiPreviewWantsPlayback by remember { mutableStateOf(false) }
-    var aiJob by remember { mutableStateOf<Job?>(null) }
-    var aiReturnMode by remember { mutableStateOf(PlaybackMode.LIVE) }
+    var aiPreviewStartPositionMs by remember { mutableIntStateOf(0) }
     var aiOutputSettingsKey by remember { mutableStateOf<String?>(null) }
     var aiOutputSettings by remember { mutableStateOf<AiSeparationSettings?>(null) }
     var aiProcessingSettings by remember { mutableStateOf<AiSeparationSettings?>(null) }
@@ -169,9 +194,16 @@ fun PlayerScreen(
     var aiVocalOutputFile by remember { mutableStateOf<File?>(null) }
     var musicIntensity by remember { mutableFloatStateOf(1f) }
     var vocalsIntensity by remember { mutableFloatStateOf(0f) }
-    var aiMessage by remember { mutableStateOf<String?>(null) }
+    val aiQueueFailure = aiQueueFailures[uri]
+    LaunchedEffect(aiQueueFailure) {
+        if (aiQueueFailure != null) {
+            onShowNotice(context.getString(R.string.ai_separation_failed), true)
+            AiProcessingQueue.dismissFailure(uri)
+        }
+    }
     var exportInProgress by remember { mutableStateOf(false) }
-    var exportMessage by remember { mutableStateOf<String?>(null) }
+    var showRenameDialog by remember { mutableStateOf(false) }
+    var renameText by remember(title) { mutableStateOf(title) }
 
     val aiProfilePreferences = remember(context) {
         context.getSharedPreferences("ai_profile_selection", Context.MODE_PRIVATE)
@@ -272,6 +304,8 @@ fun PlayerScreen(
                 vocalsGain = vocalsIntensity,
                 pitchHalves = pitchHalves,
                 outputDirectory = outputDirectory,
+                clipStartMs = loopStartMs,
+                clipEndMs = loopEndMs.takeIf { it > 0 },
             )
         }
 
@@ -282,6 +316,8 @@ fun PlayerScreen(
             intensity = if (selectedMode == PlaybackMode.LIVE) reductionIntensity else 0f,
             pitchHalves = pitchHalves,
             bitrateSourceUri = Uri.parse(uri),
+            clipStartMs = loopStartMs,
+            clipEndMs = loopEndMs.takeIf { it > 0 },
         )
         if (encoded.parentFile?.canonicalFile == outputDirectory.canonicalFile) return encoded
         val copied = File.createTempFile(
@@ -306,7 +342,6 @@ fun PlayerScreen(
         if (exportInProgress || aiProcessing) return
         scope.launch {
             exportInProgress = true
-            exportMessage = null
             try {
                 val shareDirectory = File(context.cacheDir, "ai-share").apply { mkdirs() }
                 shareDirectory.listFiles()?.forEach { oldFile ->
@@ -335,10 +370,10 @@ fun PlayerScreen(
                     context.getString(if (selectedMode == PlaybackMode.AI) R.string.share_mixed_ai_track else R.string.share_processed_audio),
                 )
                 context.startActivity(chooser)
-                exportMessage = context.getString(R.string.audio_ready_to_share)
+                onShowNotice(context.getString(R.string.audio_ready_to_share), false)
             } catch (error: Exception) {
-                val details = error.localizedMessage ?: error.javaClass.simpleName
-                exportMessage = context.getString(R.string.share_audio_error, details)
+                AppLogger.e("Player", "Could not prepare audio for sharing", error)
+                onShowNotice(context.getString(R.string.share_audio_error), true)
             } finally {
                 // Keep the shared file available until the receiving app opens it.
                 exportInProgress = false
@@ -352,7 +387,6 @@ fun PlayerScreen(
         if (destinationUri != null) {
             scope.launch {
                 exportInProgress = true
-                exportMessage = null
                 var tempFile: File? = null
                 try {
                     tempFile = createCurrentExportFile(context.cacheDir)
@@ -368,10 +402,13 @@ fun PlayerScreen(
                             }
                         }
                     }
-                    exportMessage = context.getString(R.string.processed_copy_saved_as, tempFile.extension)
+                    onShowNotice(
+                        context.getString(R.string.processed_copy_saved_as, tempFile.extension),
+                        false,
+                    )
                 } catch (error: Exception) {
-                    val details = error.localizedMessage ?: error.javaClass.simpleName
-                    exportMessage = context.getString(R.string.export_failed, details)
+                    AppLogger.e("Player", "Could not export processed audio", error)
+                    onShowNotice(context.getString(R.string.export_failed), true)
                 } finally {
                     tempFile?.delete()
                     exportInProgress = false
@@ -416,8 +453,16 @@ fun PlayerScreen(
         durationMs = 0
         positionMs = 0
         controller.resetPlaybackLoopRange()
-        controller.open(uri) {
+        controller.open(uri, playWhenReady = false) {
             syncPlaybackTimeline()
+        }
+    }
+
+    LaunchedEffect(selectedMode, aiOutputFile, aiVocalOutputFile) {
+        val hasAiAudio = aiOutputFile?.isFile == true && aiVocalOutputFile?.isFile == true
+        if (selectedMode == PlaybackMode.AI && !hasAiAudio) {
+            controller.pause()
+            isPlaying = false
         }
     }
 
@@ -441,12 +486,25 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(view, isPlaying, aiProcessing) {
-        view.keepScreenOn = isPlaying || aiProcessing
+    LaunchedEffect(visible) {
+        if (!visible) {
+            controller.pause()
+            isPlaying = false
+            aiPreviewWantsPlayback = false
+            view.keepScreenOn = false
+        }
     }
 
-    DisposableEffect(view) {
-        onDispose { view.keepScreenOn = false }
+    LaunchedEffect(view, isPlaying, aiProcessing, visible) {
+        if (visible) view.keepScreenOn = isPlaying || aiProcessing
+    }
+
+    BackHandler(enabled = visible, onBack = onBack)
+
+    DisposableEffect(view, visible) {
+        onDispose {
+            if (visible) view.keepScreenOn = false
+        }
     }
 
     LaunchedEffect(aiProcessing) {
@@ -464,10 +522,7 @@ fun PlayerScreen(
 
     DisposableEffect(Unit) {
         onDispose {
-            if (aiProcessing) {
-                if (aiDownloadingModel) AiVocalRemover.cancelModelDownload(context)
-                aiJob?.cancel()
-            }
+            // AI processing is owned by the application queue and survives this screen.
             controller.release()
         }
     }
@@ -476,6 +531,10 @@ fun PlayerScreen(
         if (mode != PlaybackMode.AI) aiSessionProcessingStats = null
         val startPosition = controller.positionMs
         val resumePlayback = controller.playWhenReady
+        if (aiProcessing) {
+            aiPreviewActive = false
+            aiPreviewWantsPlayback = resumePlayback
+        }
         selectedMode = mode
         controller.setVocalReduction(
             if (mode == PlaybackMode.LIVE) reductionIntensity else 0f,
@@ -495,6 +554,18 @@ fun PlayerScreen(
         startPositionMs: Int,
         resumePlayback: Boolean,
     ) {
+        if (!musicFile.isFile || !vocalsFile.isFile) {
+            val error = IllegalStateException("One or both separated audio files are missing.")
+            AppLogger.e("Player", "Could not open separated audio tracks", error)
+            if (selectedMode == PlaybackMode.AI) {
+                aiOutputFile = null
+                aiVocalOutputFile = null
+                controller.pause()
+                isPlaying = false
+            }
+            onShowNotice(context.getString(R.string.playback_stems_failed), true)
+            return
+        }
         controller.setStemVolumes(musicIntensity, vocalsIntensity)
         controller.openStems(
             musicUri = Uri.fromFile(musicFile).toString(),
@@ -502,25 +573,153 @@ fun PlayerScreen(
             startPositionMs = startPositionMs,
             playWhenReady = resumePlayback,
             onError = { error ->
-                val details = error.localizedMessage ?: error.javaClass.simpleName
-                aiMessage = context.getString(R.string.playback_stems_failed, details)
+                AppLogger.e("Player", "Could not open separated audio tracks", error)
+                if (selectedMode == PlaybackMode.AI) {
+                    aiOutputFile = null
+                    aiVocalOutputFile = null
+                    controller.pause()
+                    isPlaying = false
+                }
+                onShowNotice(context.getString(R.string.playback_stems_failed), true)
             },
         ) {
             syncPlaybackTimeline()
         }
     }
 
-    fun restoreSourcePlayback(startPositionMs: Int, resumePlayback: Boolean) {
-        selectedMode = aiReturnMode
-        controller.setVocalReduction(
-            if (aiReturnMode == PlaybackMode.LIVE) reductionIntensity else 0f,
-        )
-        controller.open(
-            uri = uri,
-            startPositionMs = startPositionMs,
-            playWhenReady = resumePlayback,
-        ) {
-            syncPlaybackTimeline()
+    fun stopAiPlaybackAfterFailure() {
+        if (selectedMode == PlaybackMode.AI) {
+            controller.release()
+            isPlaying = false
+            durationMs = 0
+            positionMs = 0
+            loopStartMs = 0
+            loopEndMs = 0
+            isSeeking = false
+        }
+    }
+
+    LaunchedEffect(activeQueueTask?.id) {
+        val task = activeQueueTask ?: return@LaunchedEffect
+        if (aiQueueTaskId != task.id) {
+            aiQueueTaskId = task.id
+            aiProcessing = true
+            selectedMode = PlaybackMode.AI
+            val taskSettings = AiSeparationSettings(task.overlapSeconds, task.windowSeconds)
+            aiProcessingSettings = taskSettings
+            aiOutputSettings = taskSettings
+            aiOutputSettingsKey = task.settingsKey
+            aiOverlapSeconds = task.overlapSeconds
+            aiWindowSeconds = task.windowSeconds
+            aiPreviewActive = true
+            aiPreviewWantsPlayback = false
+            aiPreviewStartPositionMs = 0
+            aiProfileSelectedDuringProcessing = false
+            aiCancelRequested = false
+            controller.pause()
+            isPlaying = false
+        }
+    }
+
+    LaunchedEffect(activeQueueTask) {
+        val task = activeQueueTask
+        if (task != null) {
+            aiProgress = maxOf(aiProgress, task.progress)
+            aiDownloadingModel = task.downloadingModel
+            aiDownloadedBytes = task.downloadedBytes
+            aiDownloadTotal = task.downloadTotalBytes
+            aiWaitingForNetwork = task.waitingForNetwork
+            aiThreadCount = task.threadCount
+            if (task.downloadingModel) {
+                updateAiDownloadEstimate(aiDownloadedBytes, aiDownloadTotal, aiWaitingForNetwork)
+            } else if (task.status == AiQueueStatus.PROCESSING) {
+                updateAiProgressEstimate(aiProgress)
+            }
+
+            val musicPreview = task.previewMusicPath?.let(::File)
+            val vocalsPreview = task.previewVocalsPath?.let(::File)
+            aiPreviewMusicFile = musicPreview?.takeIf { it.isFile }
+            aiPreviewVocalsFile = vocalsPreview?.takeIf { it.isFile }
+            aiPreviewDurationMs = task.previewDurationMs
+
+            if (selectedMode == PlaybackMode.AI && aiPreviewActive &&
+                musicPreview?.isFile == true && vocalsPreview?.isFile == true &&
+                (aiOutputFile?.absolutePath != musicPreview.absolutePath ||
+                    aiVocalOutputFile?.absolutePath != vocalsPreview.absolutePath)
+            ) {
+                aiOutputFile = musicPreview
+                aiVocalOutputFile = vocalsPreview
+                aiOutputSettings = AiSeparationSettings(task.overlapSeconds, task.windowSeconds)
+                aiOutputSettingsKey = task.settingsKey
+                controller.setVocalReduction(0f)
+                val previewPosition = if (aiPreviewStartPositionMs < task.previewDurationMs) {
+                    aiPreviewStartPositionMs
+                } else {
+                    0
+                }
+                aiPreviewStartPositionMs = previewPosition
+                openAiStems(
+                    musicFile = musicPreview,
+                    vocalsFile = vocalsPreview,
+                    startPositionMs = previewPosition,
+                    resumePlayback = aiPreviewWantsPlayback,
+                )
+            }
+        } else if (aiQueueTaskId != null && aiProcessing) {
+            val wasCancelled = aiCancelRequested
+            val settingsToRestore = aiProcessingSettings
+            val shouldResume = aiPreviewWantsPlayback && visible
+            aiProcessing = false
+            aiQueueTaskId = null
+            aiDownloadingModel = false
+            aiWaitingForNetwork = false
+            aiEtaSeconds = -1L
+            aiThreadCount = 0
+            aiPreviewActive = false
+
+            if (wasCancelled) {
+                onShowNotice(context.getString(R.string.ai_processing_canceled), false)
+            } else if (selectedMode == PlaybackMode.AI && settingsToRestore != null) {
+                val cachedVariants = withContext(Dispatchers.IO) {
+                    AiVocalRemover.findCachedVariants(context, Uri.parse(uri))
+                }
+                aiCachedVariants = cachedVariants
+                val wantedKey = if (aiProfileSelectedDuringProcessing) {
+                    aiOutputSettingsKey
+                } else {
+                    AiVocalRemover.settingsKey(settingsToRestore)
+                }
+                val readyVariant = cachedVariants.firstOrNull {
+                    AiVocalRemover.settingsKey(it.settings) == wantedKey
+                }
+                if (readyVariant != null) {
+                    aiOutputFile = readyVariant.files.music
+                    aiVocalOutputFile = readyVariant.files.vocals
+                    aiOutputSettings = readyVariant.settings
+                    aiOutputSettingsKey = AiVocalRemover.settingsKey(readyVariant.settings)
+                    rememberAiProfileSelection(readyVariant.settings)
+                    openAiStems(
+                        musicFile = readyVariant.files.music,
+                        vocalsFile = readyVariant.files.vocals,
+                        startPositionMs = controller.positionMs,
+                        resumePlayback = shouldResume,
+                    )
+                } else {
+                    aiOutputFile = null
+                    aiVocalOutputFile = null
+                    aiOutputSettings = null
+                    aiOutputSettingsKey = null
+                }
+            }
+
+            aiCancelRequested = false
+            aiProgress = 0f
+            aiProcessingSettings = null
+            aiProfileSelectedDuringProcessing = false
+            aiPreviewWantsPlayback = false
+            aiPreviewMusicFile = null
+            aiPreviewVocalsFile = null
+            aiPreviewDurationMs = 0
         }
     }
 
@@ -546,7 +745,7 @@ fun PlayerScreen(
                 musicFile = cachedFiles.music,
                 vocalsFile = cachedFiles.vocals,
                 startPositionMs = controller.positionMs,
-                resumePlayback = controller.playWhenReady,
+                resumePlayback = controller.playWhenReady || aiPreviewWantsPlayback,
             )
             return
         }
@@ -559,14 +758,12 @@ fun PlayerScreen(
         }
 
         val startPosition = controller.positionMs
-        val sourceDurationMs = durationMs
-        val resumePlayback = controller.playWhenReady
+        val resumePlayback = controller.playWhenReady || aiPreviewWantsPlayback
         selectedMode = PlaybackMode.AI
         aiProcessing = true
         aiCancelRequested = false
-        aiProcessingStartedAtMs = 0L
         aiSessionProcessingStats = null
-        aiAdvancedSettingsExpanded = true
+        aiAdvancedSettingsExpanded = false
         aiThreadCount = 0
         aiProcessingSettings = requestedSettings
         aiProfileSelectedDuringProcessing = false
@@ -578,171 +775,86 @@ fun PlayerScreen(
         aiPreviewVocalsFile = null
         aiPreviewDurationMs = 0
         aiPreviewActive = true
+        // Resume only when playback was already requested before entering AI mode.
         aiPreviewWantsPlayback = resumePlayback
+        aiPreviewStartPositionMs = startPosition
         aiDownloadingModel = !AiVocalRemover.isModelReady(context)
         aiDownloadedBytes = 0L
         aiDownloadTotal = AiVocalRemover.MODEL_SIZE_BYTES
         aiWaitingForNetwork = false
         aiProgress = 0f
-        aiMessage = null
         resetAiEstimate()
         controller.pause()
         isPlaying = false
-
-        aiJob = scope.launch {
-            try {
-                val separatedFiles = AiVocalRemover.separate(
-                    context = context,
-                    sourceUri = Uri.parse(uri),
-                    settings = requestedSettings,
-                    onProgress = { progress ->
-                        val progressAtMs = SystemClock.elapsedRealtime()
-                        scope.launch(Dispatchers.Main.immediate) {
-                            if (aiProcessingStartedAtMs == 0L) {
-                                aiProcessingStartedAtMs = progressAtMs
-                            }
-                            if (aiDownloadingModel) resetAiEstimate()
-                            aiDownloadingModel = false
-                            aiProgress = maxOf(aiProgress, progress.coerceIn(0f, 1f))
-                            updateAiProgressEstimate(aiProgress)
-                        }
-                    },
-                    onDownloadProgress = { downloaded, total, waiting ->
-                        withContext(Dispatchers.Main) {
-                            aiDownloadedBytes = downloaded
-                            aiDownloadTotal = total.coerceAtLeast(AiVocalRemover.MODEL_SIZE_BYTES)
-                            aiDownloadingModel = downloaded < total
-                            aiWaitingForNetwork = waiting
-                            updateAiDownloadEstimate(aiDownloadedBytes, aiDownloadTotal, waiting)
-                        }
-                    },
-                    onThreadCountSelected = { threadCount ->
-                        scope.launch(Dispatchers.Main.immediate) {
-                            aiThreadCount = threadCount
-                        }
-                    },
-                    onPreviewAvailable = { preview ->
-                        withContext(Dispatchers.Main.immediate) {
-                            aiPreviewMusicFile = preview.music
-                            aiPreviewVocalsFile = preview.vocals
-                            aiPreviewDurationMs = preview.durationMs
-                            if (aiPreviewActive && aiOutputSettingsKey == requestedSettingsKey) {
-                                val samePreview = aiOutputFile?.absolutePath == preview.music.absolutePath &&
-                                    aiVocalOutputFile?.absolutePath == preview.vocals.absolutePath
-                                val shouldResume = if (samePreview) controller.playWhenReady else aiPreviewWantsPlayback
-                                aiPreviewWantsPlayback = shouldResume
-                                aiOutputFile = preview.music
-                                aiVocalOutputFile = preview.vocals
-                                controller.setVocalReduction(0f)
-                                val currentPosition = controller.positionMs.coerceAtMost(preview.durationMs)
-                                openAiStems(
-                                    musicFile = preview.music,
-                                    vocalsFile = preview.vocals,
-                                    startPositionMs = currentPosition,
-                                    resumePlayback = shouldResume,
-                                )
-                            }
-                        }
-                    },
-                )
-                val computeElapsedMs = aiProcessingStartedAtMs.takeIf { it > 0L }
-                    ?.let { (SystemClock.elapsedRealtime() - it).coerceAtLeast(1L) }
-                if (computeElapsedMs != null && sourceDurationMs > 0) {
-                    aiSessionProcessingStats = AiProcessingStats(
-                        elapsedMs = computeElapsedMs,
-                        speedFactor = sourceDurationMs.toDouble() / computeElapsedMs.toDouble(),
-                    )
-                    withContext(Dispatchers.IO) {
-                        AiVocalRemover.saveProcessingStats(
-                            context = context,
-                            sourceUri = Uri.parse(uri),
-                            settings = requestedSettings,
-                            elapsedMs = computeElapsedMs,
-                            sourceDurationMs = sourceDurationMs,
-                        )
-                    }
-                }
-                if (aiPreviewActive && aiOutputSettingsKey == requestedSettingsKey) {
-                    val finalPosition = controller.positionMs
-                    val shouldResume = controller.playWhenReady
-                    aiOutputFile = separatedFiles.music
-                    aiVocalOutputFile = separatedFiles.vocals
-                    aiOutputSettings = requestedSettings
-                    controller.setVocalReduction(0f)
-                    openAiStems(
-                        musicFile = separatedFiles.music,
-                        vocalsFile = separatedFiles.vocals,
-                        startPositionMs = finalPosition,
-                        resumePlayback = shouldResume,
-                    )
-                    aiPreviewActive = false
-                    rememberAiProfileSelection(requestedSettings)
-                }
-                aiCachedVariants = withContext(Dispatchers.IO) {
-                    AiVocalRemover.findCachedVariants(context, Uri.parse(uri))
-                }
-            } catch (error: CancellationException) {
-                if (aiPreviewActive || !aiProfileSelectedDuringProcessing) {
-                    aiOutputFile = null
-                    aiVocalOutputFile = null
-                    aiOutputSettingsKey = null
-                    aiOutputSettings = null
-                    restoreSourcePlayback(startPosition, resumePlayback)
-                }
-                aiPreviewActive = false
-                aiMessage = context.getString(R.string.ai_processing_canceled)
-            } catch (error: Exception) {
-                if (aiPreviewActive || !aiProfileSelectedDuringProcessing) {
-                    aiOutputFile = null
-                    aiVocalOutputFile = null
-                    aiOutputSettingsKey = null
-                    aiOutputSettings = null
-                    restoreSourcePlayback(startPosition, resumePlayback)
-                }
-                aiPreviewActive = false
-                val details = error.localizedMessage ?: error.javaClass.simpleName
-                aiMessage = context.getString(R.string.ai_separation_failed, details)
-            } finally {
-                aiProcessing = false
-                aiCancelRequested = false
-                aiDownloadingModel = false
-                aiJob = null
-                aiEtaSeconds = -1L
-                aiThreadCount = 0
-                aiProcessingStartedAtMs = 0L
-                aiProcessingSettings = null
-                aiProfileSelectedDuringProcessing = false
-                aiPreviewActive = false
-                aiPreviewWantsPlayback = false
-                aiPreviewMusicFile = null
-                aiPreviewVocalsFile = null
-                aiPreviewDurationMs = 0
-            }
-        }
+        aiQueueTaskId = AiProcessingQueue.enqueue(
+            context = context,
+            sourceUri = Uri.parse(uri),
+            title = title,
+            settings = requestedSettings,
+            sourceDurationMs = durationMs,
+        )
     }
 
     fun cancelAiSeparation() {
         if (!aiProcessing || aiCancelRequested) return
         aiCancelRequested = true
-        if (aiDownloadingModel) {
-            AiVocalRemover.cancelModelDownload(context)
-        }
-        aiJob?.cancel(CancellationException("Canceled by user."))
+        val taskId = aiQueueTaskId ?: return
+        AiProcessingQueue.cancel(context, taskId)
     }
 
     fun selectAiMode() {
-        if (aiProcessing || selectedMode == PlaybackMode.AI) return
+        if (selectedMode == PlaybackMode.AI) return
 
-        aiReturnMode = selectedMode
+        val currentPosition = controller.positionMs
+        val resumePlayback = controller.playWhenReady
+        controller.pause()
+        isPlaying = false
         selectedMode = PlaybackMode.AI
+        // Remember the prior play state even while no AI preview is ready yet.
+        aiPreviewWantsPlayback = resumePlayback
         controller.setVocalReduction(0f)
-        aiMessage = null
+        aiSessionProcessingStats = null
+        aiAdvancedSettingsExpanded = false
+
+        if (aiProcessing) {
+            aiProfileSelectedDuringProcessing = false
+            aiPreviewActive = true
+            val previewMusic = aiPreviewMusicFile?.takeIf { it.isFile }
+            val previewVocals = aiPreviewVocalsFile?.takeIf { it.isFile }
+            if (previewMusic != null && previewVocals != null) {
+                val previewPosition = if (currentPosition < aiPreviewDurationMs) {
+                    currentPosition
+                } else {
+                    0
+                }
+                aiPreviewStartPositionMs = previewPosition
+                aiOutputFile = previewMusic
+                aiVocalOutputFile = previewVocals
+                aiOutputSettings = aiProcessingSettings
+                aiOutputSettingsKey = aiProcessingSettings?.let { AiVocalRemover.settingsKey(it) }
+                openAiStems(
+                    musicFile = previewMusic,
+                    vocalsFile = previewVocals,
+                    startPositionMs = previewPosition,
+                    resumePlayback = resumePlayback,
+                )
+            } else {
+                // A not-yet-produced partial result always starts at the beginning.
+                aiPreviewStartPositionMs = 0
+                aiOutputFile = null
+                aiVocalOutputFile = null
+                aiOutputSettingsKey = aiProcessingSettings?.let(AiVocalRemover::settingsKey)
+                aiOutputSettings = aiProcessingSettings
+                // Keep the source paused; AI mode must never fall back to original audio.
+            }
+            return
+        }
+
+        aiPreviewActive = false
         aiOutputFile = null
         aiVocalOutputFile = null
         aiOutputSettingsKey = null
         aiOutputSettings = null
-        aiSessionProcessingStats = null
-        aiAdvancedSettingsExpanded = false
         restoreSavedAiProfileOnEntry = true
         // Cached profiles are restored by the AI-mode effect; no processing is started automatically.
     }
@@ -750,7 +862,7 @@ fun PlayerScreen(
     fun selectCachedAiVariant(variant: AiSeparationVariant) {
         if (exportInProgress) return
         if (aiProcessing) aiProfileSelectedDuringProcessing = true
-        val shouldResume = controller.playWhenReady || (aiPreviewActive && aiPreviewWantsPlayback)
+        val shouldResume = controller.playWhenReady || aiPreviewWantsPlayback
         aiPreviewActive = false
         aiPreviewWantsPlayback = shouldResume
         aiOverlapSeconds = variant.settings.overlapSeconds
@@ -772,9 +884,11 @@ fun PlayerScreen(
     fun selectProcessingAiProfile() {
         val settings = aiProcessingSettings ?: return
         if (!aiProcessing || exportInProgress) return
+        controller.pause()
+        isPlaying = false
         aiPreviewActive = true
         aiProfileSelectedDuringProcessing = false
-        aiPreviewWantsPlayback = controller.playWhenReady
+        aiPreviewWantsPlayback = false
         aiOverlapSeconds = settings.overlapSeconds
         aiWindowSeconds = settings.windowSeconds
         aiOutputSettings = settings
@@ -796,7 +910,7 @@ fun PlayerScreen(
     }
 
     LaunchedEffect(uri, selectedMode, aiProcessing) {
-        if (selectedMode == PlaybackMode.AI) {
+        if (selectedMode == PlaybackMode.AI && !aiProcessing) {
             val cachedVariants = withContext(Dispatchers.IO) {
                 AiVocalRemover.findCachedVariants(context, Uri.parse(uri))
             }
@@ -876,7 +990,7 @@ fun PlayerScreen(
                             aiVocalOutputFile = null
                             aiOutputSettingsKey = null
                             aiOutputSettings = null
-                            aiMessage = context.getString(R.string.profile_deleted)
+                            onShowNotice(context.getString(R.string.profile_deleted), false)
                             val nextProfile = aiCachedVariants.firstOrNull()
                             if (nextProfile != null) {
                                 selectCachedAiVariant(nextProfile)
@@ -885,7 +999,7 @@ fun PlayerScreen(
                                 openSourceMode(PlaybackMode.LIVE)
                             }
                         } else {
-                            aiMessage = context.getString(R.string.profile_delete_failed)
+                            onShowNotice(context.getString(R.string.profile_delete_failed), true)
                         }
                     },
                 ) {
@@ -900,11 +1014,87 @@ fun PlayerScreen(
         )
     }
 
+    if (showRenameDialog) {
+        AlertDialog(
+            onDismissRequest = { showRenameDialog = false },
+            title = { Text(context.getString(R.string.rename_file_title)) },
+            text = {
+                OutlinedTextField(
+                    value = renameText,
+                    onValueChange = { renameText = it },
+                    singleLine = true,
+                    label = { Text(context.getString(R.string.file_name)) },
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onRenameTrack(renameText)
+                        showRenameDialog = false
+                    },
+                    enabled = renameText.isNotBlank(),
+                ) {
+                    Text(context.getString(R.string.done))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRenameDialog = false }) {
+                    Text(context.getString(R.string.cancel))
+                }
+            },
+        )
+    }
+
     Scaffold(
+        modifier = modifier,
         containerColor = MaterialTheme.colorScheme.background,
-        topBar = {
-            TopAppBar(
-                navigationIcon = {
+        // Keep vertical system-bar spacing here; landscape side insets are applied
+        // explicitly to the scrolling content below to account for display cutouts.
+        contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical),
+    ) { padding ->
+        BoxWithConstraints(
+            modifier = Modifier.fillMaxSize().padding(padding),
+        ) {
+            // Use both Android's current orientation and the measured Compose viewport.
+            // This also handles devices where insets or windowing make the viewport nearly square.
+            val configuration = LocalConfiguration.current
+            val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE ||
+                maxWidth > maxHeight
+            LaunchedEffect(configuration.orientation, maxWidth, maxHeight) {
+                AppLogger.i(
+                    "Player",
+                    "Player layout: orientation=${configuration.orientation}; " +
+                        "bounds=${maxWidth.value.toInt()}x${maxHeight.value.toInt()}dp; " +
+                        "landscape=$isLandscape",
+                )
+            }
+            val hasAvailableAiStems =
+                aiOutputFile?.isFile == true && aiVocalOutputFile?.isFile == true
+            val canControlPlayback = !exportInProgress &&
+                (selectedMode != PlaybackMode.AI || hasAvailableAiStems)
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(
+                        if (isLandscape) {
+                            Modifier.windowInsetsPadding(
+                                WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal),
+                            )
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .padding(horizontal = if (isLandscape) 12.dp else 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                contentPadding = PaddingValues(bottom = if (isLandscape) 8.dp else 16.dp),
+            ) {
+            // Keep the title inside the scrolling content so it moves with the user's gesture.
+            item(key = "player-header") {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     IconButton(onClick = onBack) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
@@ -912,103 +1102,119 @@ fun PlayerScreen(
                             tint = MaterialTheme.colorScheme.onBackground,
                         )
                     }
-                },
-                title = {
                     Text(
                         text = title,
+                        modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.titleMedium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         color = MaterialTheme.colorScheme.onBackground,
                     )
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                ),
-            )
-        },
-    ) { padding ->
-        val canControlPlayback = !exportInProgress && (
-            !aiProcessing || (aiOutputFile?.isFile == true && aiVocalOutputFile?.isFile == true)
-        )
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .padding(horizontal = 24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            contentPadding = PaddingValues(bottom = 16.dp),
-        ) {
-            item(key = "pitch-control") {
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    shape = RoundedCornerShape(24.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
+                    IconButton(
+                        onClick = {
+                            renameText = title
+                            showRenameDialog = true
+                        },
                     ) {
-                        Text(
-                            text = context.getString(R.string.pitch_shift),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
+                        Icon(
+                            imageVector = Icons.Default.Edit,
+                            contentDescription = context.getString(R.string.rename_file),
+                            tint = MaterialTheme.colorScheme.primary,
                         )
-                        Spacer(Modifier.height(10.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            PitchButton(
-                                label = "−",
-                                onClick = {
-                                    pitchHalves = (pitchHalves - 1).coerceAtLeast(-24)
-                                    controller.setPitchHalves(pitchHalves)
-                                },
-                            )
-                            Box(
-                                modifier = Modifier.width(112.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = formatPitch(pitchHalves),
-                                    style = MaterialTheme.typography.displayMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    maxLines = 1,
-                                )
-                            }
-                            PitchButton(
-                                label = "+",
-                                onClick = {
-                                    pitchHalves = (pitchHalves + 1).coerceAtMost(24)
-                                    controller.setPitchHalves(pitchHalves)
-                                },
-                            )
-                        }
-                        if (pitchHalves != 0) {
-                            TextButton(
-                                onClick = {
-                                    pitchHalves = 0
-                                    controller.setPitchHalves(0)
-                                },
-                            ) {
-                                Text(context.getString(R.string.reset))
-                            }
-                        }
                     }
                 }
-                Spacer(Modifier.height(12.dp))
             }
 
-            stickyHeader(key = "player-and-mode-tabs") {
+            if (!isLandscape) {
+                item(key = "pitch-control") {
+                    PitchShiftPanel(
+                        pitchHalves = pitchHalves,
+                        compact = false,
+                        enabled = canControlPlayback,
+                        modifier = Modifier.fillMaxWidth(),
+                        onDecrease = {
+                            pitchHalves = (pitchHalves - 1).coerceAtLeast(-24)
+                            controller.setPitchHalves(pitchHalves)
+                        },
+                        onIncrease = {
+                            pitchHalves = (pitchHalves + 1).coerceAtMost(24)
+                            controller.setPitchHalves(pitchHalves)
+                        },
+                        onReset = {
+                            pitchHalves = 0
+                            controller.setPitchHalves(0)
+                        },
+                    )
+                    Spacer(Modifier.height(6.dp))
+                }
+            }
+
+            item(key = "player-controls") {
                 Surface(
                     color = MaterialTheme.colorScheme.background,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        // A-B range comes before the playback position in both orientations.
+                        if (durationMs > 0) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = context.getString(
+                                        R.string.playback_range_from,
+                                        formatTime(loopStartMs),
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    text = context.getString(
+                                        R.string.playback_range_to,
+                                        formatTime(loopEndMs),
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            RangeSlider(
+                                modifier = Modifier.fillMaxWidth(0.9f),
+                                value = loopStartMs.toFloat()..loopEndMs.toFloat(),
+                                enabled = canControlPlayback,
+                                onValueChange = { proposedRange ->
+                                    val minimumSpan = minOf(MIN_PLAYBACK_LOOP_MS, durationMs)
+                                    var nextStart = proposedRange.start.roundToInt()
+                                    var nextEnd = proposedRange.endInclusive.roundToInt()
+                                    if (nextEnd - nextStart < minimumSpan) {
+                                        val startMoved = abs(nextStart - loopStartMs) > abs(nextEnd - loopEndMs)
+                                        if (startMoved) {
+                                            nextStart = (nextEnd - minimumSpan).coerceAtLeast(0)
+                                        } else {
+                                            nextEnd = (nextStart + minimumSpan).coerceAtMost(durationMs)
+                                        }
+                                    }
+                                    loopStartMs = nextStart.coerceIn(0, durationMs - minimumSpan)
+                                    loopEndMs = nextEnd.coerceIn(
+                                        loopStartMs + minimumSpan,
+                                        durationMs,
+                                    )
+                                },
+                                onValueChangeFinished = {
+                                    controller.setPlaybackLoopRange(loopStartMs, loopEndMs)
+                                    positionMs = controller.positionMs
+                                },
+                                valueRange = 0f..durationMs.toFloat(),
+                                colors = SliderDefaults.colors(
+                                    thumbColor = MaterialTheme.colorScheme.secondary,
+                                    activeTrackColor = MaterialTheme.colorScheme.secondary,
+                                    inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant,
+                                ),
+                            )
+                        }
+
                         Slider(
+                            modifier = Modifier.fillMaxWidth(0.9f),
                             value = positionMs.coerceIn(
                                 loopStartMs,
                                 loopEndMs.coerceAtLeast(loopStartMs + 1),
@@ -1045,157 +1251,121 @@ fun PlayerScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        if (durationMs > 0) {
+
+                        if (isLandscape) {
+                            Spacer(Modifier.height(10.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(
-                                    text = context.getString(
-                                        R.string.playback_range_from,
-                                        formatTime(loopStartMs),
-                                    ),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                PitchShiftPanel(
+                                    pitchHalves = pitchHalves,
+                                    compact = true,
+                                    enabled = canControlPlayback,
+                                    modifier = Modifier.weight(1f).height(132.dp),
+                                    onDecrease = {
+                                        pitchHalves = (pitchHalves - 1).coerceAtLeast(-24)
+                                        controller.setPitchHalves(pitchHalves)
+                                    },
+                                    onIncrease = {
+                                        pitchHalves = (pitchHalves + 1).coerceAtMost(24)
+                                        controller.setPitchHalves(pitchHalves)
+                                    },
+                                    onReset = {
+                                        pitchHalves = 0
+                                        controller.setPitchHalves(0)
+                                    },
                                 )
-                                Text(
-                                    text = context.getString(
-                                        R.string.playback_range_to,
-                                        formatTime(loopEndMs),
-                                    ),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            RangeSlider(
-                                value = loopStartMs.toFloat()..loopEndMs.toFloat(),
-                                enabled = canControlPlayback,
-                                onValueChange = { proposedRange ->
-                                    val minimumSpan = minOf(MIN_PLAYBACK_LOOP_MS, durationMs)
-                                    var nextStart = proposedRange.start.roundToInt()
-                                    var nextEnd = proposedRange.endInclusive.roundToInt()
-                                    if (nextEnd - nextStart < minimumSpan) {
-                                        val startMoved = abs(nextStart - loopStartMs) > abs(nextEnd - loopEndMs)
-                                        if (startMoved) {
-                                            nextStart = (nextEnd - minimumSpan).coerceAtLeast(0)
-                                        } else {
-                                            nextEnd = (nextStart + minimumSpan).coerceAtMost(durationMs)
-                                        }
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surface,
+                                    shape = RoundedCornerShape(24.dp),
+                                    modifier = Modifier.weight(1f).height(132.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier.fillMaxSize().padding(6.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        PlaybackTransportControls(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            enabled = canControlPlayback,
+                                            isPlaying = isPlaying,
+                                            onSkipBack = { controller.skip(-5_000) },
+                                            onTogglePlayback = {
+                                                controller.togglePlayPause()
+                                                isPlaying = controller.playWhenReady
+                                                if (selectedMode == PlaybackMode.AI) {
+                                                    aiPreviewWantsPlayback = controller.playWhenReady
+                                                }
+                                            },
+                                            onSkipForward = { controller.skip(5_000) },
+                                        )
                                     }
-                                    loopStartMs = nextStart.coerceIn(0, durationMs - minimumSpan)
-                                    loopEndMs = nextEnd.coerceIn(
-                                        loopStartMs + minimumSpan,
-                                        durationMs,
-                                    )
-                                },
-                                onValueChangeFinished = {
-                                    controller.setPlaybackLoopRange(loopStartMs, loopEndMs)
-                                    positionMs = controller.positionMs
-                                },
-                                valueRange = 0f..durationMs.toFloat(),
-                                colors = SliderDefaults.colors(
-                                    thumbColor = MaterialTheme.colorScheme.secondary,
-                                    activeTrackColor = MaterialTheme.colorScheme.secondary,
-                                    inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant,
-                                ),
-                            )
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(32.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            IconButton(
-                                onClick = { controller.skip(-5_000) },
-                                enabled = canControlPlayback,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Replay5,
-                                    contentDescription = context.getString(R.string.back_5_seconds),
-                                    tint = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(34.dp),
-                                )
+                                }
                             }
-
-                            Surface(
-                                onClick = {
+                        } else {
+                            Spacer(Modifier.height(10.dp))
+                            PlaybackTransportControls(
+                                enabled = canControlPlayback,
+                                isPlaying = isPlaying,
+                                onSkipBack = { controller.skip(-5_000) },
+                                onTogglePlayback = {
                                     controller.togglePlayPause()
                                     isPlaying = controller.playWhenReady
-                                    if (aiPreviewActive) {
+                                    if (selectedMode == PlaybackMode.AI) {
                                         aiPreviewWantsPlayback = controller.playWhenReady
                                     }
                                 },
-                                enabled = canControlPlayback,
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(78.dp),
-                            ) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier.fillMaxSize(),
-                                ) {
-                                    Icon(
-                                        imageVector = if (isPlaying) {
-                                            Icons.Default.Pause
-                                        } else {
-                                            Icons.Default.PlayArrow
-                                        },
-                                        contentDescription = if (isPlaying) {
-                                            context.getString(R.string.pause)
-                                        } else {
-                                            context.getString(R.string.play)
-                                        },
-                                        tint = MaterialTheme.colorScheme.onPrimary,
-                                        modifier = Modifier.size(42.dp),
-                                    )
-                                }
-                            }
+                                onSkipForward = { controller.skip(5_000) },
+                            )
+                        }
+                        Spacer(Modifier.height(if (isLandscape) 4.dp else 8.dp))
+                    }
+                }
+            }
 
-                            IconButton(
-                                onClick = { controller.skip(5_000) },
-                                enabled = canControlPlayback,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Forward5,
-                                    contentDescription = context.getString(R.string.forward_5_seconds),
-                                    tint = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(34.dp),
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(
-                                selected = selectedMode == PlaybackMode.ORIGINAL,
-                                enabled = !aiProcessing && !exportInProgress,
-                                onClick = { openSourceMode(PlaybackMode.ORIGINAL) },
-                                label = { Text(context.getString(R.string.original)) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.primary,
-                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-                                ),
-                            )
-                            FilterChip(
-                                selected = selectedMode == PlaybackMode.LIVE,
-                                enabled = !aiProcessing && !exportInProgress,
-                                onClick = { openSourceMode(PlaybackMode.LIVE) },
-                                label = { Text(context.getString(R.string.suppression)) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.primary,
-                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-                                ),
-                            )
-                            FilterChip(
-                                selected = selectedMode == PlaybackMode.AI,
-                                enabled = !aiProcessing && !exportInProgress,
-                                onClick = { selectAiMode() },
-                                label = { Text(context.getString(R.string.ai_split)) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.primary,
-                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-                                ),
-                            )
-                        }
+            stickyHeader(key = "mode-tabs") {
+                Surface(
+                    color = MaterialTheme.colorScheme.background,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        FilterChip(
+                            selected = selectedMode == PlaybackMode.ORIGINAL,
+                            enabled = !exportInProgress,
+                            onClick = { openSourceMode(PlaybackMode.ORIGINAL) },
+                            label = { Text(context.getString(R.string.original)) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                            ),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        FilterChip(
+                            selected = selectedMode == PlaybackMode.LIVE,
+                            enabled = !exportInProgress,
+                            onClick = { openSourceMode(PlaybackMode.LIVE) },
+                            label = { Text(context.getString(R.string.suppression)) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                            ),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        FilterChip(
+                            selected = selectedMode == PlaybackMode.AI,
+                            enabled = !exportInProgress,
+                            onClick = { selectAiMode() },
+                            label = { Text(context.getString(R.string.ai_split)) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                            ),
+                        )
                     }
                 }
             }
@@ -1212,25 +1382,38 @@ fun PlayerScreen(
                             aiVocalOutputFile?.isFile == true
                         val hasCurrentSettingsResult = hasSelectedAiResult &&
                             aiOutputSettingsKey == selectedAiSettingsKey
+                        val queueTask = activeQueueTask
                         val hasCachedVariantForCurrentSettings = aiCachedVariants.any {
                             AiVocalRemover.settingsKey(it.settings) == selectedAiSettingsKey
                         }
 
 
 
+                        if (aiProcessing || !hasCurrentSettingsResult || aiSessionProcessingStats != null) {
                         Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            color = MaterialTheme.colorScheme.surface,
                             shape = RoundedCornerShape(16.dp),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Column(Modifier.padding(14.dp)) {
-                                if (aiProcessing) {
+                                if (aiProcessing && queueTask?.status == AiQueueStatus.WAITING) {
+                                    val tasksBefore = aiQueueTasks.takeWhile { it.id != queueTask.id }
+                                    val position = tasksBefore.count { it.status == AiQueueStatus.WAITING } + 1
+                                    Text(
+                                        text = context.getString(R.string.ai_waiting_in_queue, position),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                } else if (aiProcessing) {
                                     Spacer(Modifier.height(10.dp))
                                     Text(
-                                        text = if (aiDownloadingModel) {
-                                            context.getString(R.string.downloading_ai_model)
-                                        } else {
-                                            context.getString(R.string.ai_separating_audio)
+                                        text = when {
+                                            queueTask?.status == AiQueueStatus.FINALIZING ->
+                                                context.getString(R.string.ai_queue_finalizing)
+                                            aiDownloadingModel ->
+                                                context.getString(R.string.downloading_ai_model)
+                                            else ->
+                                                context.getString(R.string.ai_separating_audio)
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurface,
@@ -1338,28 +1521,20 @@ fun PlayerScreen(
                                 }
                             }
                         }
-                        Spacer(Modifier.height(8.dp))
+                        }
+
+                        if (aiProcessing || !hasCurrentSettingsResult || aiSessionProcessingStats != null) {
+                            Spacer(Modifier.height(8.dp))
+                        }
                     }
 
-                    aiMessage?.let { message ->
-                        Text(
-                            text = message,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (message == context.getString(R.string.profile_deleted)) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.error
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Spacer(Modifier.height(8.dp))
-                    }
+ 
 
 
 
                     if (selectedMode == PlaybackMode.LIVE) {
                         Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            color = MaterialTheme.colorScheme.surface,
                             shape = RoundedCornerShape(20.dp),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
@@ -1384,6 +1559,8 @@ fun PlayerScreen(
                                     )
                                 }
                                 Slider(
+
+                                    modifier = Modifier.fillMaxWidth(0.9f),
                                     value = reductionIntensity,
                                     onValueChange = { value ->
                                         reductionIntensity = value
@@ -1413,7 +1590,7 @@ fun PlayerScreen(
                         aiPreviewVocalsFile?.isFile == true
                     if (selectedMode == PlaybackMode.AI && (hasCachedAiStems || hasPreviewAiStems)) {
                         Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            color = MaterialTheme.colorScheme.surface,
                             shape = RoundedCornerShape(20.dp),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
@@ -1444,6 +1621,8 @@ fun PlayerScreen(
                                     )
                                 }
                                 Slider(
+
+                                    modifier = Modifier.fillMaxWidth(0.9f),
                                     value = musicIntensity,
                                     onValueChange = { value ->
                                         musicIntensity = value
@@ -1473,6 +1652,8 @@ fun PlayerScreen(
                                     )
                                 }
                                 Slider(
+
+                                    modifier = Modifier.fillMaxWidth(0.9f),
                                     value = vocalsIntensity,
                                     onValueChange = { value ->
                                         vocalsIntensity = value
@@ -1548,20 +1729,7 @@ fun PlayerScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    exportMessage?.let { message ->
-                        Text(
-                            text = message,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (message.startsWith("Export failed") ||
-                                message.startsWith("Не удалось")
-                            ) {
-                                MaterialTheme.colorScheme.error
-                            } else {
-                                MaterialTheme.colorScheme.primary
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
+ 
 
 
                     Spacer(Modifier.height(12.dp))
@@ -1592,7 +1760,7 @@ fun PlayerScreen(
                         }
                         if (aiAdvancedSettingsExpanded) {
                             Surface(
-                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                color = MaterialTheme.colorScheme.surface,
                                 shape = RoundedCornerShape(16.dp),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
@@ -1618,6 +1786,8 @@ fun PlayerScreen(
                                         )
                                     }
                                     Slider(
+
+                                        modifier = Modifier.fillMaxWidth(0.9f),
                                         value = aiOverlapSeconds,
                                         onValueChange = { aiOverlapSeconds = (it * 4f).roundToInt() / 4f },
                                         enabled = !aiProcessing && !exportInProgress,
@@ -1645,6 +1815,8 @@ fun PlayerScreen(
                                             color = MaterialTheme.colorScheme.primary)
                                     }
                                     Slider(
+
+                                        modifier = Modifier.fillMaxWidth(0.9f),
                                         value = aiWindowSeconds.toFloat(),
                                         onValueChange = { aiWindowSeconds = (it / 5f).roundToInt() * 5 },
                                         enabled = !aiProcessing && !exportInProgress,
@@ -1754,7 +1926,131 @@ fun PlayerScreen(
                     Spacer(Modifier.height(8.dp))
                 }
             }
+            }
         }
+    }
+}
+
+@Composable
+private fun PitchShiftPanel(
+    pitchHalves: Int,
+    compact: Boolean,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onDecrease: () -> Unit,
+    onIncrease: () -> Unit,
+    onReset: () -> Unit,
+) {
+    val context = LocalContext.current
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(24.dp),
+        modifier = modifier,
+    ) {
+        if (compact) {
+            // In landscape, keep the heading at the top and center the controls vertically.
+            Box(
+                modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp),
+            ) {
+                Text(
+                    text = context.getString(R.string.pitch_shift),
+                    modifier = Modifier.align(Alignment.TopCenter),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                PitchAdjustControls(
+                    pitchHalves = pitchHalves,
+                    compact = true,
+                    enabled = enabled,
+                    modifier = Modifier.align(Alignment.Center),
+                    onDecrease = onDecrease,
+                    onIncrease = onIncrease,
+                    onReset = onReset,
+                )
+            }
+        } else {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    text = context.getString(R.string.pitch_shift),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(Modifier.height(10.dp))
+                PitchAdjustControls(
+                    pitchHalves = pitchHalves,
+                    compact = false,
+                    enabled = enabled,
+                    onDecrease = onDecrease,
+                    onIncrease = onIncrease,
+                    onReset = onReset,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PitchAdjustControls(
+    pitchHalves: Int,
+    compact: Boolean,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onDecrease: () -> Unit,
+    onIncrease: () -> Unit,
+    onReset: () -> Unit,
+) {
+    val context = LocalContext.current
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        PitchButton(
+            label = "−",
+            enabled = enabled,
+            buttonSize = if (compact) 52.dp else 60.dp,
+            onClick = onDecrease,
+        )
+        Surface(
+            onClick = onReset,
+            enabled = enabled && pitchHalves != 0,
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0f),
+            modifier = Modifier
+                .width(if (compact) 88.dp else 112.dp)
+                .height(if (compact) 52.dp else 60.dp),
+        ) {
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Text(
+                    text = formatPitch(pitchHalves),
+                    style = if (compact) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.headlineLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                )
+                if (pitchHalves != 0) {
+                    Text(
+                        text = context.getString(R.string.reset),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+        PitchButton(
+            label = "+",
+            enabled = enabled,
+            buttonSize = if (compact) 52.dp else 60.dp,
+            onClick = onIncrease,
+        )
     }
 }
 
@@ -1765,9 +2061,83 @@ private enum class PlaybackMode {
 }
 
 @Composable
+private fun PlaybackTransportControls(
+    modifier: Modifier = Modifier,
+    enabled: Boolean,
+    isPlaying: Boolean,
+    onSkipBack: () -> Unit,
+    onTogglePlayback: () -> Unit,
+    onSkipForward: () -> Unit,
+) {
+    val controlSize = 56.dp
+    val iconSize = 30.dp
+    val playSize = 64.dp
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Surface(
+            onClick = onSkipBack,
+            enabled = enabled,
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0f),
+            modifier = Modifier.size(controlSize),
+        ) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                Icon(
+                    imageVector = Icons.Default.Replay5,
+                    contentDescription = LocalContext.current.getString(R.string.back_5_seconds),
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(iconSize),
+                )
+            }
+        }
+        Surface(
+            onClick = onTogglePlayback,
+            enabled = enabled,
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(playSize),
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                Icon(
+                    imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                    contentDescription = LocalContext.current.getString(
+                        if (isPlaying) R.string.pause else R.string.play,
+                    ),
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(34.dp),
+                )
+            }
+        }
+        Surface(
+            onClick = onSkipForward,
+            enabled = enabled,
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0f),
+            modifier = Modifier.size(controlSize),
+        ) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                Icon(
+                    imageVector = Icons.Default.Forward5,
+                    contentDescription = LocalContext.current.getString(R.string.forward_5_seconds),
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(iconSize),
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun PitchButton(
     label: String,
     enabled: Boolean = true,
+    buttonSize: androidx.compose.ui.unit.Dp = 64.dp,
     onClick: () -> Unit,
 ) {
     Surface(
@@ -1775,7 +2145,7 @@ private fun PitchButton(
         enabled = enabled,
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-        modifier = Modifier.size(64.dp),
+        modifier = Modifier.size(buttonSize),
     ) {
         Box(
             contentAlignment = Alignment.Center,

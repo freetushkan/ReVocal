@@ -277,11 +277,9 @@ internal object AiVocalRemover {
                     validatePlayableM4a(vocalsFile)
                     true
                 }.getOrDefault(false)
-            if (!validPair) {
-                musicFile.delete()
-                vocalsFile.delete()
-                return@mapNotNull null
-            }
+            // A profile may be observed while its two final files are being published.
+            // Never delete from a read-only scan; an incomplete pair is simply hidden.
+            if (!validPair) return@mapNotNull null
             AiSeparationVariant(settings, AiSeparationFiles(musicFile, vocalsFile), readProcessingStats(musicFile))
         }.distinctBy { settingsKey(it.settings) }
             .sortedWith(
@@ -466,11 +464,10 @@ internal object AiVocalRemover {
             }
             compressedMusicFile = encodedMusic
             validatePlayableM4a(encodedMusic)
+            // Keep the final cache path invisible until both stems are fully encoded.
+            // The profile scanner treats a missing counterpart as an interrupted pair.
             encodedMusic.copyTo(musicInstallFile, overwrite = true)
-            if (!musicInstallFile.renameTo(musicFinalFile)) {
-                musicInstallFile.copyTo(musicFinalFile, overwrite = true)
-                musicInstallFile.delete()
-            }
+            validatePlayableM4a(musicInstallFile)
             onProgress(0.96f)
 
             val encodedVocals = withContext(Dispatchers.Main) {
@@ -487,12 +484,19 @@ internal object AiVocalRemover {
             compressedVocalsFile = encodedVocals
             validatePlayableM4a(encodedVocals)
             encodedVocals.copyTo(vocalsInstallFile, overwrite = true)
+            validatePlayableM4a(vocalsInstallFile)
+            onProgress(0.99f)
+
+            // Publish only after both temporary outputs pass validation. Incomplete
+            // pairs therefore never appear during the longer encoding phase.
+            if (!musicInstallFile.renameTo(musicFinalFile)) {
+                musicInstallFile.copyTo(musicFinalFile, overwrite = true)
+                musicInstallFile.delete()
+            }
             if (!vocalsInstallFile.renameTo(vocalsFinalFile)) {
                 vocalsInstallFile.copyTo(vocalsFinalFile, overwrite = true)
                 vocalsInstallFile.delete()
             }
-            onProgress(0.99f)
-
             onProgress(1f)
             AiSeparationFiles(musicFinalFile, vocalsFinalFile)
         } catch (error: Exception) {

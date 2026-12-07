@@ -3,4 +3,10 @@
     <cache-path
         name="shared_ai_audio"
         path="ai-share/" />
+    <files-path
+        name="app_library"
+        path="library/" />
+    <files-path
+        name="app_updates"
+        path="updates/" />
 </paths>
