@@ -83,6 +83,7 @@ fun SettingsScreen(
     onAcceptDirectAudioLinksChange: (Boolean) -> Unit,
     appVersion: String,
     buildDate: String,
+    gitCommit: String,
     update: ReleaseUpdate?,
     isCheckingUpdates: Boolean,
     isDownloadingUpdate: Boolean,
@@ -418,6 +419,7 @@ fun SettingsScreen(
                                 appendLine("ReVocal diagnostics")
                                 appendLine("App version: $appVersion")
                                 appendLine("Build date: $buildDate")
+                                appendLine("Git commit: $gitCommit")
                                 appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL}")
                                 appendLine("Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
                                 appendLine()
@@ -432,7 +434,12 @@ fun SettingsScreen(
             }
 
             SettingsSection(title = context.getString(R.string.about)) {
-                InfoLine(context.getString(R.string.app_version), appVersion)
+                val versionWithCommit = if (gitCommit.isNotBlank()) {
+                    "$appVersion (${gitCommit.take(7)})"
+                } else {
+                    appVersion
+                }
+                InfoLine(context.getString(R.string.app_version), versionWithCommit)
                 InfoLine(context.getString(R.string.build_date), buildDate)
                 Text(
                     text = context.getString(R.string.credits_text),

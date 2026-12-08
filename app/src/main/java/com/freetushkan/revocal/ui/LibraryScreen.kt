@@ -75,6 +75,7 @@ fun LibraryScreen(
     onHistorySortOrderChange: (TrackSortOrder) -> Unit,
     onPickFile: () -> Unit,
     onOpenTrack: (Track) -> Unit,
+    onOpenAiTask: (String) -> Unit,
     onDeleteFromHistory: (String) -> Unit,
     onOpenSettings: () -> Unit,
 ) {
@@ -222,12 +223,9 @@ fun LibraryScreen(
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             aiQueue.forEachIndexed { index, task ->
-                                val taskTrack = history.firstOrNull { it.uri == task.uri }
                                 Row(
                                     modifier = Modifier.fillMaxWidth()
-                                        .clickable(enabled = taskTrack != null) {
-                                            taskTrack?.let(onOpenTrack)
-                                        },
+                                        .clickable { onOpenAiTask(task.uri) },
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Surface(

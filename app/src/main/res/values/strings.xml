@@ -8,17 +8,17 @@
     <string name="processed_copy_saved_as">Processed copy saved as .%1$s</string>
     <string name="export_failed">Could not save the processed audio file.</string>
     <string name="playback_stems_failed">Could not play the AI audio tracks.</string>
-    <string name="processed_in">Processed in %1$s · %2$s× file duration</string>
+    <string name="processed_in">Processed in %1$s · %2$s× clip duration</string>
     <string name="ai_processing_canceled">AI processing canceled.</string>
     <string name="ai_separation_failed">AI processing failed. Please try again.</string>
     <string name="download_ai_model_title">Download the AI model?</string>
     <string name="download_ai_model_message">The first use downloads a 66.8 MB model. It stays on this device; audio separation runs locally. You can cancel the transfer or processing at any time. Mobile data may be used.</string>
     <string name="download_and_continue">Download and continue</string>
     <string name="not_now">Not now</string>
-    <string name="delete_profile_title">Delete selected profile?</string>
-    <string name="delete_profile_message">The two stems in the selected profile will be deleted. Other saved profiles and the original audio will remain unchanged.</string>
-    <string name="profile_deleted">The selected profile was deleted.</string>
-    <string name="profile_delete_failed">Could not delete the selected profile.</string>
+    <string name="delete_profile_title">Delete this result?</string>
+    <string name="delete_profile_message">Both AI stems in this result will be deleted.</string>
+    <string name="profile_deleted">Result deleted.</string>
+    <string name="profile_delete_failed">Could not delete the result.</string>
     <string name="delete">Delete</string>
     <string name="cancel">Cancel</string>
     <string name="back">Back</string>
@@ -39,9 +39,9 @@
     <string name="more_overlap">More overlap</string>
     <string name="processing_window">Processing window</string>
     <string name="overlap_explanation">A small overlap avoids repeating too much work. Increase it only if you hear seams between sections. The app window can be %1$d–%2$d seconds; the model\'s internal 15-second window stays unchanged.</string>
-    <string name="saved_profiles">Saved profiles</string>
-    <string name="saved_profiles_count">Saved profiles · %1$d</string>
-    <string name="profile_picker_hint">Choose a saved result. Save and Share use the currently selected result.</string>
+    <string name="saved_profiles">Saved results</string>
+    <string name="saved_profiles_count">Results · %1$d</string>
+    <string name="profile_picker_hint">Select a saved AI result.</string>
     <string name="downloading_ai_model">Downloading the AI model…</string>
     <string name="ai_separating_audio">AI is separating the audio on this device…</string>
     <string name="waiting_for_network">Waiting for a network connection…</string>
@@ -70,7 +70,7 @@
     <string name="save">Save</string>
     <string name="share">Share</string>
     <string name="exporting">Exporting…</string>
-    <string name="delete_selected_profile">Delete selected profile</string>
+    <string name="delete_selected_profile">Delete result</string>
     <string name="change_language">Change language</string>
     <string name="system_language">System language</string>
     <string name="choose_audio_file">Choose audio file</string>
@@ -86,7 +86,7 @@
     <string name="no_files_yet">No files yet. Choose an audio file to see it here.</string>
     <string name="remove_from_history">Remove from library</string>
     <string name="delete_library_track_title">Remove file from library?</string>
-    <string name="delete_library_track_message">The app copy and all AI profiles for this audio will be removed. The original audio file on your device will remain unchanged.</string>
+    <string name="delete_library_track_message">The app copy and all AI results for this audio will be removed. The original audio will remain unchanged.</string>
     <string name="english">English</string>
     <string name="russian">Русский</string>
     <string name="appearance">Appearance</string>
@@ -133,6 +133,7 @@
     <string name="install_permission_denied">Install permission was not granted. The downloaded APK is kept; try again after granting permission.</string>
     <string name="about">About</string>
     <string name="app_version">Version</string>
+    <string name="build_commit">Git commit</string>
     <string name="build_date">Build date</string>
     <string name="credits_text">Built with Kotlin, Jetpack Compose and AndroidX Media3. AI separation uses Sherpa-ONNX (Apache-2.0) and the UVR-MDX-Net-Voc_FT model. See project repository for model and third-party notices.</string>
  
@@ -175,4 +176,13 @@
     <string name="audio_import_storage_error">Could not save the audio file to the library.</string>
     <string name="audio_import_network_error">Could not download the audio file. Check your connection.</string>
     <string name="dismiss_notice">Dismiss notification</string>
+
+    <string name="rename_result">Rename result</string>
+    <string name="rename_result_title">Rename AI result</string>
+    <string name="result_name">Name</string>
+    <string name="result_range">A–B · %1$s – %2$s</string>
+    <string name="result_settings">Overlap %1$s s · window %2$d s</string>
+    <string name="ai_run_name">Run %1$d · %2$s</string>
+    <string name="ai_not_enough_memory">Not enough memory to process this range. Try a shorter A–B section or close other apps.</string>
+    <string name="export_range_outside_result">The selected A–B range does not overlap this AI result.</string>
 </resources>

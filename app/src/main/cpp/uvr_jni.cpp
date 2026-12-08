@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <new>
+#include <exception>
 #include <string>
 #include <vector>
 
@@ -94,6 +96,13 @@ void ThrowIllegalState(JNIEnv* env, const std::string& message) {
     jclass exceptionClass = env->FindClass("java/lang/IllegalStateException");
     if (exceptionClass != nullptr) {
         env->ThrowNew(exceptionClass, message.c_str());
+    }
+}
+
+void ThrowOutOfMemory(JNIEnv* env, const char* message) {
+    jclass exceptionClass = env->FindClass("java/lang/OutOfMemoryError");
+    if (exceptionClass != nullptr) {
+        env->ThrowNew(exceptionClass, message);
     }
 }
 
@@ -221,8 +230,15 @@ Java_com_freetushkan_revocal_audio_UvrNative_nativeProcess(
         return nullptr;
     }
 
-    std::vector<float> left(static_cast<size_t>(leftSize));
-    std::vector<float> right(static_cast<size_t>(rightSize));
+    std::vector<float> left;
+    std::vector<float> right;
+    try {
+        left.resize(static_cast<size_t>(leftSize));
+        right.resize(static_cast<size_t>(rightSize));
+    } catch (const std::bad_alloc&) {
+        ThrowOutOfMemory(env, "Not enough memory to prepare this AI audio block.");
+        return nullptr;
+    }
     env->GetFloatArrayRegion(leftValue, 0, leftSize, left.data());
     env->GetFloatArrayRegion(rightValue, 0, rightSize, right.data());
     if (env->ExceptionCheck()) return nullptr;
@@ -232,23 +248,37 @@ Java_com_freetushkan_revocal_audio_UvrNative_nativeProcess(
     jclass listenerClass = nullptr;
     ProgressContext progressContext{env, progressListener, nullptr};
 
-    if (progressListener != nullptr && engine->processWithCallback != nullptr) {
-        listenerClass = env->GetObjectClass(progressListener);
-        if (listenerClass == nullptr) return nullptr;
-        progressContext.method = env->GetMethodID(listenerClass, "onProgress", "(F)Z");
-        if (progressContext.method == nullptr) {
+    try {
+        if (progressListener != nullptr && engine->processWithCallback != nullptr) {
+            listenerClass = env->GetObjectClass(progressListener);
+            if (listenerClass == nullptr) return nullptr;
+            progressContext.method = env->GetMethodID(listenerClass, "onProgress", "(F)Z");
+            if (progressContext.method == nullptr) {
+                env->DeleteLocalRef(listenerClass);
+                return nullptr;
+            }
+            output = engine->processWithCallback(
+                engine->handle, channels, 2, static_cast<int32_t>(leftSize),
+                static_cast<int32_t>(sampleRate), OnSourceSeparationProgress,
+                &progressContext);
             env->DeleteLocalRef(listenerClass);
-            return nullptr;
+        } else if (engine->process != nullptr) {
+            output = engine->process(
+                engine->handle, channels, 2, static_cast<int32_t>(leftSize),
+                static_cast<int32_t>(sampleRate));
         }
-        output = engine->processWithCallback(
-            engine->handle, channels, 2, static_cast<int32_t>(leftSize),
-            static_cast<int32_t>(sampleRate), OnSourceSeparationProgress,
-            &progressContext);
-        env->DeleteLocalRef(listenerClass);
-    } else if (engine->process != nullptr) {
-        output = engine->process(
-            engine->handle, channels, 2, static_cast<int32_t>(leftSize),
-            static_cast<int32_t>(sampleRate));
+    } catch (const std::bad_alloc&) {
+        if (listenerClass != nullptr) env->DeleteLocalRef(listenerClass);
+        ThrowOutOfMemory(env, "The AI engine ran out of memory while processing this audio block.");
+        return nullptr;
+    } catch (const std::exception& error) {
+        if (listenerClass != nullptr) env->DeleteLocalRef(listenerClass);
+        ThrowIllegalState(env, error.what());
+        return nullptr;
+    } catch (...) {
+        if (listenerClass != nullptr) env->DeleteLocalRef(listenerClass);
+        ThrowIllegalState(env, "The AI engine failed while processing this audio block.");
+        return nullptr;
     }
 
     if (env->ExceptionCheck()) {

@@ -176,9 +176,11 @@ private fun ReVocalApp(
     }
     val scope = rememberCoroutineScope()
     var activeTrack by remember { mutableStateOf<Track?>(null) }
+    var activeTrackOpenAi by remember { mutableStateOf(false) }
     val aiQueueTasks by AiProcessingQueue.tasks.collectAsState()
-    fun activateTrack(track: Track) {
+    fun activateTrack(track: Track, openAiTab: Boolean = false) {
         activeTrack = track
+        activeTrackOpenAi = openAiTab
     }
 
     var showingSettings by rememberSaveable { mutableStateOf(false) }
@@ -521,6 +523,7 @@ private fun ReVocalApp(
                         onAcceptDirectAudioLinksChange = ::changeDirectAudioLinkHandler,
                         appVersion = BuildConfig.VERSION_NAME,
                         buildDate = BuildConfig.BUILD_DATE,
+                        gitCommit = BuildConfig.GIT_COMMIT,
                         update = latestUpdate,
                         isCheckingUpdates = isCheckingUpdates,
                         isDownloadingUpdate = isDownloadingUpdate,
@@ -554,6 +557,18 @@ private fun ReVocalApp(
                             tracks = history.all(historySortOrder)
                             activateTrack(track.copy(lastOpenedAt = openedAt))
                         },
+                        onOpenAiTask = { trackUri ->
+                            val track = history.all(TrackSortOrder.ADDED).firstOrNull { it.uri == trackUri }
+                            if (track == null) {
+                                AppLogger.w("Library", "Could not reopen AI task: track is missing ($trackUri)")
+                            } else {
+                                AppLogger.i("Library", "Reopening AI task: ${track.name}")
+                                val openedAt = System.currentTimeMillis()
+                                history.markOpened(track.uri, openedAt)
+                                tracks = history.all(historySortOrder)
+                                activateTrack(track.copy(lastOpenedAt = openedAt), openAiTab = true)
+                            }
+                        },
                         onDeleteFromHistory = { uri ->
                             if (aiQueueTasks.none { it.uri == uri }) {
                                 val trackToDelete = history.all(TrackSortOrder.ADDED).firstOrNull { it.uri == uri }
@@ -585,6 +600,7 @@ private fun ReVocalApp(
                         uri = track.uri,
                         modifier = Modifier.fillMaxSize(),
                         visible = isVisible,
+                        openAiTab = activeTrackOpenAi,
                         onShowNotice = ::showAppNotice,
                         onRenameTrack = { requestedName ->
                             val safeName = normalizeRenamedTrackName(track.name, requestedName)

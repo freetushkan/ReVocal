@@ -12,6 +12,7 @@ import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import androidx.media3.common.util.UnstableApi
+import com.freetushkan.revocal.util.AppLogger
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
@@ -19,6 +20,8 @@ import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.util.Properties
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -38,6 +41,7 @@ internal data class AiSeparationPreview(
     val music: File,
     val vocals: File,
     val durationMs: Int,
+    val startMs: Int = 0,
 )
 
 /** Parameters for the app-level blocks passed to Sherpa-ONNX. */
@@ -59,6 +63,11 @@ internal data class AiSeparationVariant(
     val settings: AiSeparationSettings,
     val files: AiSeparationFiles,
     val processingStats: AiProcessingStats? = null,
+    val id: String = files.music.nameWithoutExtension,
+    val name: String = "Profile",
+    val startMs: Int = 0,
+    val endMs: Int = 0,
+    val createdAt: Long = files.music.lastModified(),
 )
 
 /**
@@ -97,7 +106,7 @@ internal object AiVocalRemover {
 
     private const val LEGACY_PROFILE_WINDOW_SECONDS = 30
     private const val CRITICAL_AVAILABLE_RAM_BYTES = 512L * 1024L * 1024L
-    private const val REDUCED_AVAILABLE_RAM_BYTES = 1_024L * 1024L * 1024L
+    private const val REDUCED_AVAILABLE_RAM_BYTES = 1_536L * 1024L * 1024L
 
     private data class AiThreadConfiguration(
         val count: Int,
@@ -119,15 +128,18 @@ internal object AiVocalRemover {
             REDUCED_AVAILABLE_RAM_BYTES,
             memoryThreshold.coerceAtMost(Long.MAX_VALUE / 2L) * 2L,
         )
+        val lowMemory = activityManager.isLowRamDevice || memoryInfo.lowMemory ||
+            availableRam <= criticalThreshold
         val threads = when {
-            memoryInfo.lowMemory || availableRam <= criticalThreshold -> 1
-            availableRam <= reducedThreadsThreshold -> ((cpuCount + 1) / 2).coerceAtLeast(1)
-            else -> cpuCount
+            lowMemory -> 1
+            availableRam <= reducedThreadsThreshold -> minOf(2, cpuCount).coerceAtLeast(1)
+            // Four workers measured faster than eight on the reference Pixel device.
+            else -> minOf(cpuCount, 4)
         }
         return AiThreadConfiguration(
             count = threads,
             availableRamBytes = availableRam,
-            lowMemory = memoryInfo.lowMemory,
+            lowMemory = lowMemory,
             memoryThresholdBytes = memoryThreshold,
         )
     }
@@ -150,6 +162,19 @@ internal object AiVocalRemover {
                 ).coerceIn(MIN_WINDOW_SECONDS, MAX_WINDOW_SECONDS),
         )
 
+    fun settingsForDevice(context: Context, settings: AiSeparationSettings): AiSeparationSettings {
+        val normalized = normalizeSettings(settings)
+        val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            ?: return normalized
+        val memoryInfo = ActivityManager.MemoryInfo()
+        activityManager.getMemoryInfo(memoryInfo)
+        val constrained = activityManager.isLowRamDevice || memoryInfo.lowMemory ||
+            memoryInfo.availMem <= REDUCED_AVAILABLE_RAM_BYTES
+        return if (constrained) {
+            normalized.copy(windowSeconds = minOf(normalized.windowSeconds, MIN_WINDOW_SECONDS))
+        } else normalized
+    }
+
     fun settingsKey(settings: AiSeparationSettings): String {
         val normalized = normalizeSettings(settings)
         val overlapMillis = (normalized.overlapSeconds * 1_000f).roundToInt()
@@ -171,12 +196,12 @@ internal object AiVocalRemover {
     fun saveProcessingStats(
         context: Context,
         sourceUri: Uri,
-        settings: AiSeparationSettings,
+        profileId: String,
         elapsedMs: Long,
         sourceDurationMs: Int,
     ) {
         if (elapsedMs <= 0L || sourceDurationMs <= 0) return
-        val musicFile = cachedOutputFile(context, sourceUri, normalizeSettings(settings))
+        val musicFile = profileOutputFile(context, sourceUri, profileId)
         if (!musicFile.isFile) return
 
         val statsFile = processingStatsFile(musicFile)
@@ -243,30 +268,15 @@ internal object AiVocalRemover {
     fun findCachedVariants(context: Context, sourceUri: Uri): List<AiSeparationVariant> {
         val digest = sourceDigest(sourceUri)
         val directory = File(context.noBackupFilesDir, "ai-separation")
-        val filePattern = Regex(
+        val newPattern = Regex("^" + Regex.escape(digest) + "-run-([a-fA-F0-9-]+)\\.m4a$")
+        val legacyPattern = Regex(
             "^" + Regex.escape(digest) + "(?:-profile-(\\d+)|-o(\\d+)-w(\\d+))?\\.m4a$",
         )
         return directory.listFiles().orEmpty().mapNotNull { musicFile ->
-            val match = filePattern.matchEntire(musicFile.name) ?: return@mapNotNull null
-            val settings = when {
-                match.groupValues[1].isNotEmpty() -> {
-                    val profile = match.groupValues[1].toIntOrNull() ?: return@mapNotNull null
-                    AiSeparationSettings(
-                        overlapSeconds = LEGACY_PROFILE_OVERLAPS.getOrNull(profile)
-                            ?: return@mapNotNull null,
-                        windowSeconds = LEGACY_PROFILE_WINDOW_SECONDS,
-                    )
-                }
-                match.groupValues[2].isNotEmpty() && match.groupValues[3].isNotEmpty() -> {
-                    val overlapMillis = match.groupValues[2].toIntOrNull()
-                        ?: return@mapNotNull null
-                    val windowSeconds = match.groupValues[3].toIntOrNull()
-                        ?: return@mapNotNull null
-                    AiSeparationSettings(overlapMillis / 1_000f, windowSeconds)
-                }
-                // The old unsuffixed cache was generated with the former 2s/30s defaults.
-                else -> AiSeparationSettings(overlapSeconds = 2f, windowSeconds = LEGACY_PROFILE_WINDOW_SECONDS)
-            }.let(::normalizeSettings)
+            val newMatch = newPattern.matchEntire(musicFile.name)
+            val legacyMatch = legacyPattern.matchEntire(musicFile.name)
+            if (newMatch == null && legacyMatch == null) return@mapNotNull null
+
             val vocalsFile = File(
                 musicFile.parentFile,
                 musicFile.nameWithoutExtension + "-vocals.m4a",
@@ -277,15 +287,137 @@ internal object AiVocalRemover {
                     validatePlayableM4a(vocalsFile)
                     true
                 }.getOrDefault(false)
-            // A profile may be observed while its two final files are being published.
-            // Never delete from a read-only scan; an incomplete pair is simply hidden.
             if (!validPair) return@mapNotNull null
-            AiSeparationVariant(settings, AiSeparationFiles(musicFile, vocalsFile), readProcessingStats(musicFile))
-        }.distinctBy { settingsKey(it.settings) }
-            .sortedWith(
-                compareBy<AiSeparationVariant> { it.settings.overlapSeconds }
-                    .thenBy { it.settings.windowSeconds },
-            )
+
+            if (newMatch != null) {
+                val id = newMatch.groupValues[1]
+                val properties = readProfileProperties(musicFile)
+                val overlap = properties.getProperty("overlapSeconds")?.toFloatOrNull()
+                    ?: return@mapNotNull null
+                val window = properties.getProperty("windowSeconds")?.toIntOrNull()
+                    ?: return@mapNotNull null
+                val startMs = properties.getProperty("startMs")?.toIntOrNull() ?: 0
+                val endMs = properties.getProperty("endMs")?.toIntOrNull()
+                    ?: (startMs + musicDurationMs(musicFile))
+                val createdAt = properties.getProperty("createdAt")?.toLongOrNull()
+                    ?: musicFile.lastModified()
+                val name = properties.getProperty("name")?.takeIf { it.isNotBlank() }
+                    ?: "Profile"
+                AiSeparationVariant(
+                    settings = normalizeSettings(AiSeparationSettings(overlap, window)),
+                    files = AiSeparationFiles(musicFile, vocalsFile),
+                    processingStats = readProcessingStats(musicFile),
+                    id = id,
+                    name = name,
+                    startMs = startMs,
+                    endMs = endMs.coerceAtLeast(startMs + 1),
+                    createdAt = createdAt,
+                )
+            } else {
+                val match = legacyMatch!!
+                val settings = when {
+                    match.groupValues[1].isNotEmpty() -> {
+                        val profile = match.groupValues[1].toIntOrNull() ?: return@mapNotNull null
+                        AiSeparationSettings(
+                            overlapSeconds = LEGACY_PROFILE_OVERLAPS.getOrNull(profile)
+                                ?: return@mapNotNull null,
+                            windowSeconds = LEGACY_PROFILE_WINDOW_SECONDS,
+                        )
+                    }
+                    match.groupValues[2].isNotEmpty() && match.groupValues[3].isNotEmpty() -> {
+                        val overlapMillis = match.groupValues[2].toIntOrNull()
+                            ?: return@mapNotNull null
+                        val windowSeconds = match.groupValues[3].toIntOrNull()
+                            ?: return@mapNotNull null
+                        AiSeparationSettings(overlapMillis / 1_000f, windowSeconds)
+                    }
+                    else -> AiSeparationSettings(
+                        overlapSeconds = 2f,
+                        windowSeconds = LEGACY_PROFILE_WINDOW_SECONDS,
+                    )
+                }.let(::normalizeSettings)
+                val legacyProperties = readProfileProperties(musicFile)
+                AiSeparationVariant(
+                    settings = settings,
+                    files = AiSeparationFiles(musicFile, vocalsFile),
+                    processingStats = readProcessingStats(musicFile),
+                    id = musicFile.nameWithoutExtension,
+                    name = legacyProperties.getProperty("name")?.takeIf { it.isNotBlank() }
+                        ?: "Legacy · " + settingsKey(settings),
+                    startMs = legacyProperties.getProperty("startMs")?.toIntOrNull() ?: 0,
+                    endMs = legacyProperties.getProperty("endMs")?.toIntOrNull()
+                        ?: musicDurationMs(musicFile),
+                    createdAt = musicFile.lastModified(),
+                )
+            }
+        }.distinctBy { it.id }.sortedByDescending { it.createdAt }
+    }
+
+    private fun musicDurationMs(file: File): Int {
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(file.absolutePath)
+            (0 until extractor.trackCount).firstNotNullOfOrNull { index ->
+                val format = extractor.getTrackFormat(index)
+                val mime = format.getString(MediaFormat.KEY_MIME) ?: return@firstNotNullOfOrNull null
+                if (!mime.startsWith("audio/") || !format.containsKey(MediaFormat.KEY_DURATION)) {
+                    return@firstNotNullOfOrNull null
+                }
+                (format.getLong(MediaFormat.KEY_DURATION) / 1_000L)
+                    .coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+            } ?: 0
+        } catch (_: Exception) {
+            0
+        } finally {
+            extractor.release()
+        }
+    }
+
+    private fun profileMetadataFile(musicFile: File): File =
+        File(musicFile.parentFile, musicFile.nameWithoutExtension + ".profile.properties")
+
+    private fun readProfileProperties(musicFile: File): Properties =
+        Properties().also { properties ->
+            runCatching {
+                profileMetadataFile(musicFile).inputStream().use { input ->
+                    properties.load(input)
+                }
+            }
+        }
+
+    private fun profileOutputFile(context: Context, sourceUri: Uri, profileId: String): File {
+        require(profileId.matches(Regex("[a-fA-F0-9-]{8,64}"))) { "Invalid AI profile ID." }
+        val digest = sourceDigest(sourceUri)
+        return File(File(context.noBackupFilesDir, "ai-separation"), "$digest-run-$profileId.m4a")
+    }
+
+    fun renameProfile(
+        context: Context,
+        sourceUri: Uri,
+        profileId: String,
+        requestedName: String,
+    ): Boolean {
+        val musicFile = findCachedVariants(context, sourceUri)
+            .firstOrNull { it.id == profileId }?.files?.music ?: return false
+        val safeName = requestedName.trim().take(48)
+        if (safeName.isBlank()) return false
+        val metadata = profileMetadataFile(musicFile)
+        val properties = readProfileProperties(musicFile)
+        properties.setProperty("name", safeName)
+        val temporary = File(metadata.parentFile, metadata.name + ".tmp")
+        return runCatching {
+            metadata.parentFile?.mkdirs()
+            temporary.outputStream().use { properties.store(it, "ReVocal AI profile") }
+            if (!temporary.renameTo(metadata)) {
+                temporary.copyTo(metadata, overwrite = true)
+                temporary.delete()
+            }
+            true
+        }.getOrElse {
+            temporary.delete()
+            Log.w(TAG, "Could not rename AI profile.", it)
+            false
+        }
     }
 
     private fun cachedVocalsOutputFile(
@@ -347,6 +479,28 @@ internal object AiVocalRemover {
         ).distinct().all { !it.exists() || it.delete() }
     }
 
+    fun deleteCachedVariant(
+        context: Context,
+        sourceUri: Uri,
+        variant: AiSeparationVariant,
+    ): Boolean {
+        val musicFile = variant.files.music
+        val vocalsFile = variant.files.vocals
+        val statsFile = processingStatsFile(musicFile)
+        return listOf(
+            musicFile,
+            vocalsFile,
+            partialOutputFile(context, musicFile),
+            partialOutputFile(context, vocalsFile),
+            installTempFile(musicFile),
+            installTempFile(vocalsFile),
+            statsFile,
+            File(statsFile.parentFile, statsFile.name + ".tmp"),
+            profileMetadataFile(musicFile),
+            File(profileMetadataFile(musicFile).parentFile, profileMetadataFile(musicFile).name + ".tmp"),
+        ).distinct().all { !it.exists() || it.delete() }
+    }
+
     // The large uncompressed PCM exists only as a temporary input to AAC encoding.
     private fun partialOutputFile(context: Context, finalFile: File): File =
         File(
@@ -361,25 +515,23 @@ internal object AiVocalRemover {
         context: Context,
         sourceUri: Uri,
         settings: AiSeparationSettings,
+        profileId: String,
+        profileName: String,
+        clipStartMs: Int,
+        clipEndMs: Int,
         onProgress: (Float) -> Unit,
         onDownloadProgress: suspend (Long, Long, Boolean) -> Unit = { _, _, _ -> },
         onPreviewAvailable: suspend (AiSeparationPreview) -> Unit = {},
         onThreadCountSelected: (Int) -> Unit = {},
     ): AiSeparationFiles = withContext(Dispatchers.IO) {
-        val normalizedSettings = normalizeSettings(settings)
-        val selectedOverlapSeconds = normalizedSettings.overlapSeconds
-        findCachedOutputs(context, sourceUri, normalizedSettings)?.let { cached ->
-            onDownloadProgress(MODEL_SIZE_BYTES, MODEL_SIZE_BYTES, false)
-            onProgress(1f)
-            return@withContext cached
-        }
-
-        val model = UvrModelDownloader.ensureModel(context, onDownloadProgress)
-        onProgress(0f)
-
-        File(context.noBackupFilesDir, "ai-separation").mkdirs()
-        val musicFinalFile = cachedOutputFile(context, sourceUri, normalizedSettings)
-        val vocalsFinalFile = cachedVocalsOutputFile(context, sourceUri, normalizedSettings)
+        val normalizedSettings = settingsForDevice(context, settings)
+        val safeStartMs = clipStartMs.coerceAtLeast(0)
+        val safeEndMs = clipEndMs.coerceAtLeast(safeStartMs + 1)
+        val musicFinalFile = profileOutputFile(context, sourceUri, profileId)
+        val vocalsFinalFile = File(
+            musicFinalFile.parentFile,
+            musicFinalFile.nameWithoutExtension + "-vocals.m4a",
+        )
         val musicWavFile = partialOutputFile(context, musicFinalFile).apply {
             parentFile?.mkdirs()
             delete()
@@ -395,8 +547,6 @@ internal object AiVocalRemover {
         musicInstallFile.delete()
         vocalsInstallFile.delete()
 
-        // Start with all CPUs Android makes available; reduce concurrency only when
-        // the system reports critical or constrained free RAM.
         val availableProcessors = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
         val threadConfiguration = selectThreadConfiguration(context, availableProcessors)
         val threads = threadConfiguration.count
@@ -405,9 +555,18 @@ internal object AiVocalRemover {
         onThreadCountSelected(threads)
         Log.i(
             TAG,
-            "AI init: is64BitProcess=${Process.is64Bit()}, cpuCount=$availableProcessors, " +
+            "AI init: profile=$profileId, range=$safeStartMs..$safeEndMs ms, " +
+                "is64BitProcess=${Process.is64Bit()}, cpuCount=$availableProcessors, " +
                 "availableRamMb=$availableRamMb, memoryThresholdMb=$memoryThresholdMb, " +
-                "lowMemory=${threadConfiguration.lowMemory}, intraOpThreads=$threads; NNAPI preferred",
+                "lowMemory=${threadConfiguration.lowMemory}, intraOpThreads=$threads, " +
+                "windowSeconds=${normalizedSettings.windowSeconds}; NNAPI preferred",
+        )
+        AppLogger.i(
+            "AI",
+            "engine config profile=$profileId range=$safeStartMs..$safeEndMs ms " +
+                "cpuCount=$availableProcessors availableRamMb=$availableRamMb " +
+                "intraOpThreads=$threads windowSeconds=${normalizedSettings.windowSeconds} " +
+                "overlapSeconds=${normalizedSettings.overlapSeconds}",
         )
         val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val wakeLock = powerManager?.newWakeLock(
@@ -422,13 +581,14 @@ internal object AiVocalRemover {
         var compressedVocalsFile: File? = null
         try {
             engine = UvrNative.create(
-                modelPath = model.absolutePath,
+                modelPath = UvrModelDownloader.ensureModel(context, onDownloadProgress).absolutePath,
                 nativeLibraryDir = context.applicationInfo.nativeLibraryDir,
                 numThreads = threads,
             )
             if (engine == 0L) {
                 throw IllegalStateException("Could not initialize the AI separation engine.")
             }
+            onProgress(0f)
 
             decodeAndSeparate(
                 context = context,
@@ -436,10 +596,14 @@ internal object AiVocalRemover {
                 musicOutputFile = musicWavFile,
                 vocalsOutputFile = vocalsWavFile,
                 engine = engine,
-                overlapSeconds = selectedOverlapSeconds,
+                overlapSeconds = normalizedSettings.overlapSeconds,
                 windowSeconds = normalizedSettings.windowSeconds,
+                clipStartMs = safeStartMs,
+                clipEndMs = safeEndMs,
                 onProgress = onProgress,
-                onPreviewAvailable = onPreviewAvailable,
+                onPreviewAvailable = { preview ->
+                    onPreviewAvailable(preview.copy(startMs = safeStartMs))
+                },
             )
             if (!musicWavFile.exists() || musicWavFile.length() <= WAV_HEADER_SIZE ||
                 !vocalsWavFile.exists() || vocalsWavFile.length() <= WAV_HEADER_SIZE
@@ -450,7 +614,6 @@ internal object AiVocalRemover {
             validatePlayableWav(vocalsWavFile)
             onProgress(0.92f)
 
-            // Encode one stem at a time; don't spawn parallel Transformer/codec work on-device.
             val encodedMusic = withContext(Dispatchers.Main) {
                 AudioExporter.exportToFile(
                     context = context,
@@ -464,8 +627,6 @@ internal object AiVocalRemover {
             }
             compressedMusicFile = encodedMusic
             validatePlayableM4a(encodedMusic)
-            // Keep the final cache path invisible until both stems are fully encoded.
-            // The profile scanner treats a missing counterpart as an interrupted pair.
             encodedMusic.copyTo(musicInstallFile, overwrite = true)
             validatePlayableM4a(musicInstallFile)
             onProgress(0.96f)
@@ -487,8 +648,6 @@ internal object AiVocalRemover {
             validatePlayableM4a(vocalsInstallFile)
             onProgress(0.99f)
 
-            // Publish only after both temporary outputs pass validation. Incomplete
-            // pairs therefore never appear during the longer encoding phase.
             if (!musicInstallFile.renameTo(musicFinalFile)) {
                 musicInstallFile.copyTo(musicFinalFile, overwrite = true)
                 musicInstallFile.delete()
@@ -497,8 +656,25 @@ internal object AiVocalRemover {
                 vocalsInstallFile.copyTo(vocalsFinalFile, overwrite = true)
                 vocalsInstallFile.delete()
             }
+            writeProfileMetadata(
+                musicFile = musicFinalFile,
+                profileName = profileName,
+                settings = normalizedSettings,
+                startMs = safeStartMs,
+                endMs = (safeStartMs + musicDurationMs(musicFinalFile))
+                    .coerceIn(safeStartMs + 1, safeEndMs.coerceAtLeast(safeStartMs + 1)),
+                createdAt = System.currentTimeMillis(),
+            )
             onProgress(1f)
             AiSeparationFiles(musicFinalFile, vocalsFinalFile)
+        } catch (error: OutOfMemoryError) {
+            musicWavFile.delete()
+            vocalsWavFile.delete()
+            musicInstallFile.delete()
+            vocalsInstallFile.delete()
+            musicFinalFile.delete()
+            vocalsFinalFile.delete()
+            throw error
         } catch (error: Exception) {
             musicWavFile.delete()
             vocalsWavFile.delete()
@@ -518,6 +694,31 @@ internal object AiVocalRemover {
             if (wakeLock?.isHeld == true) {
                 runCatching { wakeLock.release() }
             }
+        }
+    }
+
+    private fun writeProfileMetadata(
+        musicFile: File,
+        profileName: String,
+        settings: AiSeparationSettings,
+        startMs: Int,
+        endMs: Int,
+        createdAt: Long,
+    ) {
+        val metadata = profileMetadataFile(musicFile)
+        val pending = File(metadata.parentFile, metadata.name + ".tmp")
+        val properties = Properties().apply {
+            setProperty("name", profileName.trim().take(48).ifBlank { "Profile" })
+            setProperty("overlapSeconds", settings.overlapSeconds.toString())
+            setProperty("windowSeconds", settings.windowSeconds.toString())
+            setProperty("startMs", startMs.toString())
+            setProperty("endMs", endMs.toString())
+            setProperty("createdAt", createdAt.toString())
+        }
+        pending.outputStream().use { properties.store(it, "ReVocal AI profile") }
+        if (!pending.renameTo(metadata)) {
+            pending.copyTo(metadata, overwrite = true)
+            pending.delete()
         }
     }
 
@@ -619,6 +820,8 @@ internal object AiVocalRemover {
         engine: Long,
         overlapSeconds: Float,
         windowSeconds: Int,
+        clipStartMs: Int,
+        clipEndMs: Int,
         onProgress: (Float) -> Unit,
         onPreviewAvailable: suspend (AiSeparationPreview) -> Unit,
     ) {
@@ -650,6 +853,14 @@ internal object AiVocalRemover {
             } else {
                 0L
             }
+            val clipStartUs = clipStartMs.coerceAtLeast(0).toLong() * 1_000L
+            val requestedEndUs = clipEndMs.coerceAtLeast(clipStartMs + 1).toLong() * 1_000L
+            val clipEndUs = if (durationUs > 0L) minOf(requestedEndUs, durationUs) else requestedEndUs
+            if (clipEndUs <= clipStartUs) {
+                throw IllegalArgumentException("The selected A–B range is empty.")
+            }
+            val selectedDurationUs = clipEndUs - clipStartUs
+            extractor.seekTo(clipStartUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
 
             val codec = MediaCodec.createDecoderByType(mime)
             decoder = codec
@@ -681,7 +892,7 @@ internal object AiVocalRemover {
                 val inferenceStartedMs = SystemClock.elapsedRealtime()
                 val chunkContext = currentCoroutineContext()
                 val totalInputFrames = if (durationUs > 0L) {
-                    durationUs * sampleRate / 1_000_000L
+                    selectedDurationUs * sampleRate / 1_000_000L
                 } else {
                     0L
                 }
@@ -713,11 +924,11 @@ internal object AiVocalRemover {
                 } else {
                     0
                 }
-                Log.i(
-                    TAG,
-                    "UVR inference: ${inferenceElapsedMs} ms for ${audioDurationMs} ms audio " +
-                        "(RTF ${realTimeFactorPercent}%)",
-                )
+                val inferenceSummary =
+                    "UVR inference: $inferenceElapsedMs ms for $audioDurationMs ms audio " +
+                        "(RTF $realTimeFactorPercent%)"
+                Log.i(TAG, inferenceSummary)
+                AppLogger.d("AI", inferenceSummary)
 
                 val stemSize = separated.instrumentalLeft.size
                 if (separated.sampleRate <= 0 ||
@@ -760,6 +971,7 @@ internal object AiVocalRemover {
                             music = musicOutputFile,
                             vocals = vocalsOutputFile,
                             durationMs = previewDurationMs,
+                            startMs = clipStartMs,
                         ),
                     )
                 }
@@ -774,7 +986,12 @@ internal object AiVocalRemover {
                         val inputBuffer = codec.getInputBuffer(inputIndex)
                             ?: throw IllegalStateException("Decoder input buffer is unavailable.")
                         inputBuffer.clear()
-                        val size = extractor.readSampleData(inputBuffer, 0)
+                        val nextSampleTimeUs = extractor.sampleTime
+                        val size = if (nextSampleTimeUs < 0L || nextSampleTimeUs >= clipEndUs) {
+                            -1
+                        } else {
+                            extractor.readSampleData(inputBuffer, 0)
+                        }
                         if (size < 0) {
                             codec.queueInputBuffer(
                                 inputIndex,
@@ -833,7 +1050,18 @@ internal object AiVocalRemover {
                                 encoding = pcmEncoding,
                             )
                             if (samples.first.isNotEmpty()) {
-                                buffer.append(samples.first, samples.second)
+                                val blockStartUs = bufferInfo.presentationTimeUs
+                                val startOffset = ceil(
+                                    (clipStartUs - blockStartUs).coerceAtLeast(0L) *
+                                        sampleRate.toDouble() / 1_000_000.0,
+                                ).toInt().coerceIn(0, samples.first.size)
+                                val endOffset = floor(
+                                    (clipEndUs - blockStartUs).coerceAtLeast(0L) *
+                                        sampleRate.toDouble() / 1_000_000.0,
+                                ).toInt().coerceIn(startOffset, samples.first.size)
+                                if (endOffset > startOffset) {
+                                    buffer.append(samples.first, samples.second, startOffset, endOffset)
+                                }
                                 if (chunkFrames == 0) {
                                     chunkFrames = sampleRate * windowSeconds
                                     overlapFrames = (sampleRate * overlapSeconds).roundToInt()
@@ -855,7 +1083,7 @@ internal object AiVocalRemover {
                                     hasWrittenChunk = true
                                     processedInputFrames += step
                                     val totalFrames = if (durationUs > 0L) {
-                                        durationUs * sampleRate / 1_000_000L
+                                        selectedDurationUs * sampleRate / 1_000_000L
                                     } else {
                                         0L
                                     }
@@ -976,17 +1204,26 @@ internal object AiVocalRemover {
         var size: Int = 0
             private set
 
-        fun append(sourceLeft: FloatArray, sourceRight: FloatArray) {
+        fun append(
+            sourceLeft: FloatArray,
+            sourceRight: FloatArray,
+            start: Int = 0,
+            end: Int = sourceLeft.size,
+        ) {
             require(sourceLeft.size == sourceRight.size)
-            val required = size + sourceLeft.size
+            val from = start.coerceIn(0, sourceLeft.size)
+            val to = end.coerceIn(from, sourceLeft.size)
+            val length = to - from
+            if (length <= 0) return
+            val required = size + length
             if (required > left.size) {
                 var capacity = left.size
                 while (capacity < required) capacity = (capacity * 2).coerceAtLeast(required)
                 left = left.copyOf(capacity)
                 right = right.copyOf(capacity)
             }
-            sourceLeft.copyInto(left, size)
-            sourceRight.copyInto(right, size)
+            sourceLeft.copyInto(left, size, from, to)
+            sourceRight.copyInto(right, size, from, to)
             size = required
         }
 
@@ -1063,6 +1300,7 @@ internal object AiVocalRemover {
             }
             sampleRate = outputSampleRate
             updateHeader()
+            output.fd.sync()
         }
 
         private fun updateHeader() {
@@ -1083,7 +1321,6 @@ internal object AiVocalRemover {
             writeTag("data")
             writeUInt32(dataSize)
             output.seek(appendPosition)
-            output.fd.sync()
         }
 
         private fun writeTag(value: String) {

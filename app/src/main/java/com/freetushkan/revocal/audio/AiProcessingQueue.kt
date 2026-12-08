@@ -33,6 +33,10 @@ data class AiQueueTask(
     val settingsKey: String,
     val overlapSeconds: Float,
     val windowSeconds: Int,
+    val profileName: String,
+    val clipStartMs: Int,
+    val clipEndMs: Int,
+    val sourceDurationMs: Int,
     val status: AiQueueStatus = AiQueueStatus.WAITING,
     val progress: Float = 0f,
     val downloadingModel: Boolean = false,
@@ -43,6 +47,7 @@ data class AiQueueTask(
     val previewMusicPath: String? = null,
     val previewVocalsPath: String? = null,
     val previewDurationMs: Int = 0,
+    val previewStartMs: Int = 0,
 )
 
 /**
@@ -52,6 +57,7 @@ data class AiQueueTask(
  */
 @UnstableApi
 internal object AiProcessingQueue {
+    const val OUT_OF_MEMORY_FAILURE = "__AI_OUT_OF_MEMORY__"
     private val mutex = Mutex()
     private val stateLock = Any()
     private val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -68,6 +74,9 @@ internal object AiProcessingQueue {
         title: String,
         settings: AiSeparationSettings,
         sourceDurationMs: Int,
+        clipStartMs: Int,
+        clipEndMs: Int,
+        profileName: String,
     ): String {
         val uri = sourceUri.toString()
         val existingTask = synchronized(stateLock) {
@@ -76,7 +85,8 @@ internal object AiProcessingQueue {
         if (existingTask != null) return existingTask.id
 
         val id = UUID.randomUUID().toString()
-        val normalized = AiVocalRemover.normalizeSettings(settings)
+        val appContext = context.applicationContext
+        val normalized = AiVocalRemover.settingsForDevice(appContext, settings)
         val task = AiQueueTask(
             id = id,
             uri = uri,
@@ -84,13 +94,16 @@ internal object AiProcessingQueue {
             settingsKey = AiVocalRemover.settingsKey(normalized),
             overlapSeconds = normalized.overlapSeconds,
             windowSeconds = normalized.windowSeconds,
+            profileName = profileName,
+            clipStartMs = clipStartMs.coerceAtLeast(0),
+            clipEndMs = clipEndMs.coerceAtLeast(clipStartMs + 1),
+            sourceDurationMs = sourceDurationMs,
         )
         synchronized(stateLock) {
             mutableTasks.value = mutableTasks.value + task
             mutableFailures.value = mutableFailures.value - uri
         }
 
-        val appContext = context.applicationContext
         val job = workerScope.launch(start = CoroutineStart.LAZY) {
             try {
                 mutex.withLock {
@@ -100,6 +113,10 @@ internal object AiProcessingQueue {
                         context = appContext,
                         sourceUri = sourceUri,
                         settings = normalized,
+                        profileId = id,
+                        profileName = profileName,
+                        clipStartMs = task.clipStartMs,
+                        clipEndMs = task.clipEndMs,
                         onProgress = { progress ->
                             if (computeStartedAtMs == 0L) {
                                 computeStartedAtMs = SystemClock.elapsedRealtime()
@@ -128,6 +145,7 @@ internal object AiProcessingQueue {
                                     previewMusicPath = preview.music.absolutePath,
                                     previewVocalsPath = preview.vocals.absolutePath,
                                     previewDurationMs = preview.durationMs,
+                                    previewStartMs = preview.startMs,
                                 )
                             }
                         },
@@ -149,15 +167,21 @@ internal object AiProcessingQueue {
                             AiVocalRemover.saveProcessingStats(
                                 context = appContext,
                                 sourceUri = sourceUri,
-                                settings = normalized,
+                                profileId = id,
                                 elapsedMs = elapsedMs,
-                                sourceDurationMs = sourceDurationMs,
+                                sourceDurationMs = (task.clipEndMs - task.clipStartMs).coerceAtLeast(1),
                             )
                         }
                     }
                 }
             } catch (error: CancellationException) {
                 AppLogger.i("AI", "Queued separation cancelled: " + title)
+            } catch (error: OutOfMemoryError) {
+                AppLogger.e("AI", "Out of memory during separation: " + title, error)
+                System.gc()
+                synchronized(stateLock) {
+                    mutableFailures.value = mutableFailures.value + (uri to OUT_OF_MEMORY_FAILURE)
+                }
             } catch (error: Exception) {
                 val detail = error.localizedMessage ?: error.javaClass.simpleName
                 AppLogger.e("AI", "Queued separation failed: " + title, error)

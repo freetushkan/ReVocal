@@ -10,6 +10,21 @@ plugins {
 
 val buildDate = LocalDate.now(ZoneOffset.UTC).toString()
 
+val gitCommit = providers.environmentVariable("REVOCAL_GIT_COMMIT").orNull
+    ?.takeIf { it.matches(Regex("[0-9a-fA-F]{40}")) }
+    ?: runCatching {
+        val process = ProcessBuilder("git", "rev-parse", "HEAD")
+            .directory(rootProject.projectDir)
+            .redirectErrorStream(true)
+            .start()
+        val output = process.inputStream.bufferedReader().use { it.readText().trim() }
+        if (process.waitFor() == 0 && output.matches(Regex("[0-9a-fA-F]{40}"))) {
+            output
+        } else {
+            "unknown"
+        }
+    }.getOrDefault("unknown")
+
 val androidKeystore = providers.environmentVariable("ANDROID_KEYSTORE").orNull
 val androidKeystorePassword = providers.environmentVariable("ANDROID_KEYSTORE_PASSWORD").orNull
 val androidKeyAlias = providers.environmentVariable("ANDROID_KEY_ALIAS").orNull
@@ -27,9 +42,10 @@ android {
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
-        versionCode = 2
-        versionName = "0.0.2"
+        versionCode = 3
+        versionName = "0.0.3"
         buildConfigField("String", "BUILD_DATE", "\"$buildDate\"")
+        buildConfigField("String", "GIT_COMMIT", "\"$gitCommit\"")
     }
 
     signingConfigs {

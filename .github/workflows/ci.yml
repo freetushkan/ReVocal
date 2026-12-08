@@ -19,6 +19,9 @@ jobs:
     name: Build & Check
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      # Identify the PR source commit, not GitHub's synthetic merge commit.
+      REVOCAL_GIT_COMMIT: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4

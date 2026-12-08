@@ -2,6 +2,7 @@ package com.freetushkan.revocal.util
 
 import android.content.Context
 import java.io.File
+import java.io.FileOutputStream
 import java.io.PrintWriter
 import java.io.StringWriter
 import java.text.SimpleDateFormat
@@ -11,12 +12,14 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
- * Persistent diagnostics stored in app-private storage, independent of Logcat.
+ * Persistent diagnostics in app-private storage.
+ * Each app session gets a new file; four previous sessions are retained.
  */
 object AppLogger {
     private const val LOG_FILE_NAME = "revocal.log"
-    private const val MAX_LOG_BYTES = 1024L * 1024L
-    private const val MAX_READ_CHARS = 96 * 1024
+    private const val MAX_LOG_BYTES = 512L * 1024L
+    private const val BACKUP_COUNT = 4
+    private const val MAX_READ_CHARS = 5 * 512 * 1024
     private val lock = Any()
     private val writer = Executors.newSingleThreadExecutor { task ->
         Thread(task, "ReVocal-log-writer").apply { isDaemon = true }
@@ -28,7 +31,16 @@ object AppLogger {
     fun initialize(context: Context) {
         val file = File(context.applicationContext.filesDir, "logs/$LOG_FILE_NAME")
         file.parentFile?.mkdirs()
-        logFile = file
+        // Drain queued writes before rotating. Activity recreation must not move
+        // a previous session's pending records into the new session.
+        runCatching {
+            writer.submit {
+                synchronized(lock) {
+                    if (file.isFile && file.length() > 0L) rotateLocked(file)
+                }
+            }.get(3, TimeUnit.SECONDS)
+        }
+        synchronized(lock) { logFile = file }
         i("App", "Application session started")
     }
 
@@ -49,20 +61,40 @@ object AppLogger {
                 if (!trace.endsWith('\n')) append('\n')
             }
         }
-        runCatching {
-            writer.execute {
-                synchronized(lock) {
-                    runCatching {
-                        if (target.exists() && target.length() + record.length > MAX_LOG_BYTES) {
-                            val backup = File(target.parentFile, "$LOG_FILE_NAME.1")
-                            backup.delete()
-                            target.renameTo(backup)
-                        }
-                        target.appendText(record, Charsets.UTF_8)
+        val write = Runnable {
+            synchronized(lock) {
+                runCatching {
+                    val bytes = record.toByteArray(Charsets.UTF_8)
+                    if (target.exists() && target.length() + bytes.size > MAX_LOG_BYTES) {
+                        rotateLocked(target)
+                    }
+                    FileOutputStream(target, true).use { output ->
+                        output.write(bytes)
+                        if (level == "WARN" || level == "ERROR") output.fd.sync()
                     }
                 }
             }
         }
+        runCatching {
+            if (level == "WARN" || level == "ERROR") {
+                writer.submit(write).get(2, TimeUnit.SECONDS)
+            } else {
+                writer.execute(write)
+            }
+        }
+    }
+
+    private fun rotateLocked(current: File) {
+        for (index in BACKUP_COUNT downTo 2) {
+            val previous = File(current.parentFile, "$LOG_FILE_NAME.${index - 1}")
+            val destination = File(current.parentFile, "$LOG_FILE_NAME.$index")
+            destination.delete()
+            if (previous.exists()) previous.renameTo(destination)
+        }
+        val newestBackup = File(current.parentFile, "$LOG_FILE_NAME.1")
+        newestBackup.delete()
+        if (current.exists()) current.renameTo(newestBackup)
+        current.delete()
     }
 
     fun readLogs(): String {
@@ -70,11 +102,13 @@ object AppLogger {
         val task = runCatching {
             writer.submit<String> {
                 synchronized(lock) {
-                    val backup = File(target.parentFile, "$LOG_FILE_NAME.1")
                     buildString {
-                        if (backup.isFile) {
-                            append(backup.readText(Charsets.UTF_8))
-                            if (isNotEmpty() && last() != '\n') append('\n')
+                        for (index in BACKUP_COUNT downTo 1) {
+                            val backup = File(target.parentFile, "$LOG_FILE_NAME.$index")
+                            if (backup.isFile) {
+                                append(backup.readText(Charsets.UTF_8))
+                                if (isNotEmpty() && last() != '\n') append('\n')
+                            }
                         }
                         if (target.isFile) append(target.readText(Charsets.UTF_8))
                     }
@@ -89,7 +123,8 @@ object AppLogger {
         }
         if (content.isBlank()) return "No log entries yet."
         return if (content.length > MAX_READ_CHARS) {
-            "[Earlier log content omitted; showing the most recent entries]\n" + content.takeLast(MAX_READ_CHARS)
+            "[Earlier log content omitted; showing the most recent sessions]\n" +
+                content.takeLast(MAX_READ_CHARS)
         } else content
     }
 }

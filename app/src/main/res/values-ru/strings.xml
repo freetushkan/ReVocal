@@ -8,17 +8,17 @@
     <string name="processed_copy_saved_as">Обработанная копия сохранена (.%1$s)</string>
     <string name="export_failed">Не удалось сохранить обработанный аудиофайл.</string>
     <string name="playback_stems_failed">Не удалось воспроизвести AI-дорожки.</string>
-    <string name="processed_in">Обработано за %1$s · %2$s× от длительности файла</string>
+    <string name="processed_in">Обработано за %1$s · %2$s× от длительности фрагмента</string>
     <string name="ai_processing_canceled">AI-обработка отменена.</string>
     <string name="ai_separation_failed">Не удалось обработать аудио с помощью AI. Попробуйте ещё раз.</string>
     <string name="download_ai_model_title">Скачать AI-модель?</string>
     <string name="download_ai_model_message">При первом запуске нужно скачать модель размером 66,8 МБ. Она останется на устройстве, а разделение аудио выполняется локально. Загрузку и обработку можно отменить кнопкой. Могут расходоваться мобильные данные.</string>
     <string name="download_and_continue">Скачать и продолжить</string>
     <string name="not_now">Не сейчас</string>
-    <string name="delete_profile_title">Удалить выбранный профиль?</string>
-    <string name="delete_profile_message">Будут удалены две дорожки выбранного профиля. Остальные профили и исходный аудиофайл останутся нетронутыми.</string>
-    <string name="profile_deleted">Выбранный профиль удалён.</string>
-    <string name="profile_delete_failed">Не удалось удалить выбранный профиль.</string>
+    <string name="delete_profile_title">Удалить результат?</string>
+    <string name="delete_profile_message">Будут удалены обе AI-дорожки этого результата.</string>
+    <string name="profile_deleted">Результат удалён.</string>
+    <string name="profile_delete_failed">Не удалось удалить результат.</string>
     <string name="delete">Удалить</string>
     <string name="cancel">Отмена</string>
     <string name="back">Назад</string>
@@ -39,9 +39,9 @@
     <string name="more_overlap">Больше контекста</string>
     <string name="processing_window">Размер окна обработки</string>
     <string name="overlap_explanation">Небольшое перекрытие уменьшает повторные вычисления. Увеличивайте его, только если слышны швы между фрагментами. Размер окна приложения — %1$d–%2$d секунд; внутреннее окно модели 15 секунд не меняется.</string>
-    <string name="saved_profiles">Сохранённые профили</string>
-    <string name="saved_profiles_count">Профили · %1$d</string>
-    <string name="profile_picker_hint">Выберите готовый результат. Кнопки сохранения и отправки используют выбранный профиль.</string>
+    <string name="saved_profiles">Результаты</string>
+    <string name="saved_profiles_count">Результаты · %1$d</string>
+    <string name="profile_picker_hint">Выберите результат обработки.</string>
     <string name="downloading_ai_model">Скачиваем AI-модель…</string>
     <string name="ai_separating_audio">AI разделяет аудио на устройстве…</string>
     <string name="waiting_for_network">Ожидаем подключения к сети…</string>
@@ -56,7 +56,7 @@
     <string name="canceling">Отменяем…</string>
     <string name="cancel_ai">Отмена</string>
     <string name="load_saved_result">Открыть сохранённый результат</string>
-    <string name="processing_profile">В обработке · %1$s с · окно %2$d с</string>
+    <string name="processing_profile">Обработка · %1$s с · окно %2$d с</string>
     <string name="open_ready_result">Открыть готовый результат</string>
     <string name="start_ai_processing">Начать AI-обработку</string>
     <string name="advanced_settings">Расширенные настройки</string>
@@ -70,7 +70,7 @@
     <string name="save">Сохранить</string>
     <string name="share">Поделиться</string>
     <string name="exporting">Сохраняем…</string>
-    <string name="delete_selected_profile">Удалить выбранный профиль</string>
+    <string name="delete_selected_profile">Удалить результат</string>
     <string name="change_language">Изменить язык</string>
     <string name="system_language">Язык системы</string>
     <string name="choose_audio_file">Выбрать аудиофайл</string>
@@ -86,7 +86,7 @@
     <string name="no_files_yet">Пока пусто — выберите файл, и он появится здесь.</string>
     <string name="remove_from_history">Удалить из библиотеки</string>
     <string name="delete_library_track_title">Удалить файл из библиотеки?</string>
-    <string name="delete_library_track_message">Копия аудиофайла и все AI-профили будут удалены из приложения. Исходный файл на устройстве останется без изменений.</string>
+    <string name="delete_library_track_message">Копия аудиофайла и все AI-результаты будут удалены из приложения. Исходный файл останется без изменений.</string>
     <string name="english">English</string>
     <string name="russian">Русский</string>
     <string name="appearance">Оформление</string>
@@ -133,6 +133,7 @@
     <string name="install_permission_denied">Разрешение на установку не выдано. APK сохранён; повторите попытку после выдачи разрешения.</string>
     <string name="about">О приложении</string>
     <string name="app_version">Версия</string>
+    <string name="build_commit">Коммит Git</string>
     <string name="build_date">Дата сборки</string>
     <string name="credits_text">Разработано с Kotlin, Jetpack Compose и AndroidX Media3. AI-разделение использует Sherpa-ONNX (Apache-2.0) и модель UVR-MDX-Net-Voc_FT. Сведения о модели и сторонних компонентах — в репозитории проекта.</string>
  
@@ -175,4 +176,13 @@
     <string name="audio_import_storage_error">Не удалось сохранить аудиофайл в библиотеку.</string>
     <string name="audio_import_network_error">Не удалось скачать аудиофайл. Проверьте подключение к интернету.</string>
     <string name="dismiss_notice">Закрыть уведомление</string>
+
+    <string name="rename_result">Переименовать результат</string>
+    <string name="rename_result_title">Переименование результата</string>
+    <string name="result_name">Название</string>
+    <string name="result_range">A–B · %1$s – %2$s</string>
+    <string name="result_settings">Перекрытие %1$s с · окно %2$d с</string>
+    <string name="ai_run_name">Запуск %1$d · %2$s</string>
+    <string name="ai_not_enough_memory">Недостаточно памяти для обработки этого фрагмента. Сократите A–B или закройте другие приложения.</string>
+    <string name="export_range_outside_result">Выбранный диапазон A–B не пересекается с этим AI-результатом.</string>
 </resources>
