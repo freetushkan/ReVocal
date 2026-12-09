@@ -8,6 +8,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.common.util.ExperimentalApi
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.transformer.Composition
@@ -42,7 +43,8 @@ class PlayerController(context: Context) {
     /** Source timeline / audible source player in Original and Fast modes. */
     private var player: ExoPlayer? = null
     private var compositionPlayer: CompositionPlayer? = null
-    private val stemGainState = LiveStemGainState(musicGain = 1f, vocalsGain = 1f)
+    private var musicGainProcessor: StemGainAudioProcessor? = null
+    private var vocalsGainProcessor: StemGainAudioProcessor? = null
 
     private var currentUri: String? = null
     private var currentMusicUri: String? = null
@@ -177,15 +179,31 @@ class PlayerController(context: Context) {
         stemLoadedEndMs = stemRangeEndMs
         stemsInsideAvailableRange = start >= stemRangeStartMs && start < stemRangeEndMs
 
-        fun editedStem(uri: String): EditedMediaItem =
-            EditedMediaItem.Builder(MediaItem.fromUri(uri))
+        // Each stem owns its gain processor. Its target survives AudioGraph flushes,
+        // source recreation and seeks, without relying on mixer source-add ordering.
+        val musicGain = StemGainAudioProcessor(musicVolume)
+        val vocalsGain = StemGainAudioProcessor(vocalsVolume)
+        musicGainProcessor = musicGain
+        vocalsGainProcessor = vocalsGain
+
+        // CompositionPlayer 1.11.1 does not support PlaybackParameters. Apply the same
+        // pitch-preserving time stretch to both inputs before they enter the shared mixer.
+        val pitchRatio = playbackParameters().pitch
+        fun editedStem(uri: String, gainProcessor: StemGainAudioProcessor): EditedMediaItem {
+            val pitchProcessor = SonicAudioProcessor().apply {
+                setSpeed(1f)
+                setPitch(pitchRatio)
+            }
+            return EditedMediaItem.Builder(MediaItem.fromUri(uri))
                 .setDurationUs(durationUs)
+                .setEffects(Effects(listOf(pitchProcessor, gainProcessor), emptyList()))
                 .build()
+        }
 
         val composition = Composition.Builder(
             listOf(
-                EditedMediaItemSequence.withAudioFrom(listOf(editedStem(musicUri))),
-                EditedMediaItemSequence.withAudioFrom(listOf(editedStem(vocalsUri))),
+                EditedMediaItemSequence.withAudioFrom(listOf(editedStem(musicUri, musicGain))),
+                EditedMediaItemSequence.withAudioFrom(listOf(editedStem(vocalsUri, vocalsGain))),
             ),
         ).build()
 
@@ -199,8 +217,7 @@ class PlayerController(context: Context) {
         val audioSink = DefaultAudioSink.Builder(appContext)
             .setAudioOutputProvider(audioOutputProvider)
             .build()
-        val audioMixerFactory = LiveStemAudioMixerFactory(
-            gains = stemGainState,
+        val audioMixerFactory = LowLatencyAudioMixerFactory(
             bufferSizeMs = MIXER_BUFFER_DURATION_MS,
         )
         val compositionPlayerInstance = CompositionPlayer.Builder(appContext)
@@ -294,7 +311,6 @@ class PlayerController(context: Context) {
                 "musicVolume=$musicVolume vocalsVolume=$vocalsVolume pitchHalves=$currentPitchHalves",
         )
         compositionPlayerInstance.repeatMode = Player.REPEAT_MODE_OFF
-        compositionPlayerInstance.setPlaybackParameters(playbackParameters())
         compositionPlayerInstance.setComposition(composition, compositionStartMs)
         compositionPlayerInstance.playWhenReady = playbackRequested && stemsInsideAvailableRange
         compositionPlayerInstance.prepare()
@@ -585,14 +601,28 @@ class PlayerController(context: Context) {
     fun setStemVolumes(music: Float, vocals: Float) {
         musicVolume = music.coerceIn(0f, 1f)
         vocalsVolume = vocals.coerceIn(0f, 1f)
-        stemGainState.setVolumes(musicVolume, vocalsVolume)
+        musicGainProcessor?.setGain(musicVolume)
+        vocalsGainProcessor?.setGain(vocalsVolume)
     }
 
     fun setPitchHalves(halves: Int) {
-        currentPitchHalves = halves.coerceIn(-MAX_HALF_SEMITONES, MAX_HALF_SEMITONES)
-        val parameters = playbackParameters()
-        player?.setPlaybackParameters(parameters)
-        compositionPlayer?.setPlaybackParameters(parameters)
+        val nextPitch = halves.coerceIn(-MAX_HALF_SEMITONES, MAX_HALF_SEMITONES)
+        if (nextPitch == currentPitchHalves) return
+
+        currentPitchHalves = nextPitch
+        player?.setPlaybackParameters(playbackParameters())
+
+        if (!stemTimelineEnabled) return
+        val musicUri = currentMusicUri ?: return
+        val vocalsUri = currentVocalsUri ?: return
+
+        // Recreate both Sonic processors together at the current source position.
+        // This drains/reinitializes their processing pipelines without splitting the
+        // common composition timeline or allowing the stems to drift apart.
+        val currentPosition = currentStemTimelinePosition()
+            .coerceIn(0L, Int.MAX_VALUE.toLong())
+            .toInt()
+        createCompositionPlayer(musicUri, vocalsUri, currentPosition)
     }
 
     fun release() {
@@ -618,6 +648,8 @@ class PlayerController(context: Context) {
         compositionPlayer?.let { runCatching { it.release() } }
         player = null
         compositionPlayer = null
+        musicGainProcessor = null
+        vocalsGainProcessor = null
     }
 
     private fun clampPlaybackPosition(positionMs: Long): Long {
