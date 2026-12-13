@@ -74,16 +74,18 @@ object AppLogger {
 
     /** Writes and fsyncs one breadcrumb before entering a native operation. */
     fun aiAttempt(stage: String) {
-        val target = activeAiAttemptFile ?: return
-        synchronized(lock) { appendAiAttemptLocked(target, stage) }
+        synchronized(lock) {
+            val target = activeAiAttemptFile ?: return
+            appendAiAttemptLocked(target, stage)
+        }
     }
 
     /** Closes the current AI attempt with a durable result marker. */
     fun finishAiAttempt(result: String) {
-        val target = activeAiAttemptFile ?: return
         synchronized(lock) {
+            val target = activeAiAttemptFile ?: return
             appendAiAttemptLocked(target, "END: $result")
-            if (activeAiAttemptFile == target) activeAiAttemptFile = null
+            activeAiAttemptFile = null
         }
     }
 

@@ -409,10 +409,9 @@ fun SettingsScreen(
             }
 
             SettingsSection(title = context.getString(R.string.diagnostics)) {
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     TextButton(
                         onClick = {
