@@ -133,6 +133,31 @@ jobs:
               fi
             done
           done
+      - name: Verify embedded build commit
+        if: steps.signed_apk.outputs.release_apk_ready == 'true'
+        env:
+          EXPECTED_COMMIT: ${{ env.REVOCAL_GIT_COMMIT }}
+        run: |
+          APK="app/build/outputs/apk/release/app-release.apk"
+          python3 - "$APK" "$EXPECTED_COMMIT" <<'PY'
+          import sys
+          import zipfile
+
+          apk, expected = sys.argv[1:]
+          with zipfile.ZipFile(apk) as archive:
+              dex_files = [
+                  name for name in archive.namelist()
+                  if name == "classes.dex" or (
+                      name.startswith("classes") and name.endswith(".dex")
+                  )
+              ]
+              if not any(expected.encode("ascii") in archive.read(name) for name in dex_files):
+                  raise SystemExit(
+                      f"Build commit {expected} was not found in the APK DEX files."
+                  )
+          print(f"Verified APK BuildConfig.GIT_COMMIT={expected}")
+          PY
+
       - name: Verify APK signature
         if: steps.signed_apk.outputs.release_apk_ready == 'true'
         run: |
@@ -147,7 +172,8 @@ jobs:
         run: |
           VERSION=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts)
           mkdir -p dist
-          cp app/build/outputs/apk/release/app-release.apk "dist/ReVocal-${VERSION}.apk"
+          COMMIT_SHORT="${REVOCAL_GIT_COMMIT:0:8}"
+          cp app/build/outputs/apk/release/app-release.apk "dist/ReVocal-${VERSION}-${COMMIT_SHORT}.apk"
 
       - name: Upload APK
         if: steps.signed_apk.outputs.release_apk_ready == 'true'

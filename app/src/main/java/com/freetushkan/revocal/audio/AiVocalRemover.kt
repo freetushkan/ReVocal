@@ -108,7 +108,10 @@ internal object AiVocalRemover {
 
     private const val LEGACY_PROFILE_WINDOW_SECONDS = 30
     private const val CRITICAL_AVAILABLE_RAM_BYTES = 512L * 1024L * 1024L
-    private const val REDUCED_AVAILABLE_RAM_BYTES = 1_536L * 1024L * 1024L
+    // A 60-second UVR window with four workers was unstable on devices that had
+    // about 2 GB free RAM at the start of inference. Prefer 20-second windows and
+    // two CPU workers before memory pressure becomes critical.
+    private const val REDUCED_AVAILABLE_RAM_BYTES = 2_560L * 1024L * 1024L
 
     private data class AiThreadConfiguration(
         val count: Int,
@@ -562,7 +565,8 @@ internal object AiVocalRemover {
                 "is64BitProcess=${Process.is64Bit()}, cpuCount=$availableProcessors, " +
                 "availableRamMb=$availableRamMb, memoryThresholdMb=$memoryThresholdMb, " +
                 "lowMemory=${threadConfiguration.lowMemory}, intraOpThreads=$threads, " +
-                "windowSeconds=${normalizedSettings.windowSeconds}; NNAPI preferred",
+                "windowSeconds=${normalizedSettings.windowSeconds}; provider=" +
+                if (Process.is64Bit() && threads >= 3) "NNAPI with CPU fallback" else "CPU",
         )
         AppLogger.i(
             "AI",
@@ -931,12 +935,6 @@ internal object AiVocalRemover {
                 val right = buffer.rightCopy(frameCount)
                 val inferenceStartedMs = SystemClock.elapsedRealtime()
                 val chunkContext = currentCoroutineContext()
-                val totalInputFrames = if (durationUs > 0L) {
-                    selectedDurationUs * sampleRate / 1_000_000L
-                } else {
-                    0L
-                }
-                val processedBeforeChunk = processedInputFrames
                 AppLogger.aiAttempt(
                     "Inference chunk #$inferenceChunkIndex ENTER: frames=$frameCount " +
                         "seconds=${frameCount.toDouble() / sampleRate.coerceAtLeast(1)} " +
@@ -944,16 +942,7 @@ internal object AiVocalRemover {
                         "rightBytes=${right.size * Float.SIZE_BYTES}",
                 )
                 val separated = try {
-                    UvrNative.process(engine, sampleRate, left, right) { modelProgress ->
-                        if (totalInputFrames > 0L) {
-                            val currentInputFrame = processedBeforeChunk +
-                                (frameCount * modelProgress.coerceIn(0f, 1f)).toLong()
-                            val overallProgress = 0.90f *
-                                (currentInputFrame.toFloat() / totalInputFrames).coerceIn(0f, 1f)
-                            onProgress(overallProgress)
-                        }
-                        !chunkContext.isActive
-                    }
+                    UvrNative.process(engine, sampleRate, left, right)
                 } catch (error: Exception) {
                     if (!chunkContext.isActive) {
                         throw CancellationException("AI separation canceled by the user.").also {
