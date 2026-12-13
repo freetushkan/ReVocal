@@ -90,6 +90,21 @@ internal object AiVocalRemover {
         UvrModelDownloader.cancelPendingDownload(context)
     }
 
+    private const val MINIMUM_AI_TOTAL_RAM_BYTES = 3L * 1024L * 1024L * 1024L
+
+    /**
+     * Neural separation is exposed only when the device has at least 3 GiB of
+     * physical RAM and Android does not classify it as a low-RAM device.
+     */
+    fun isAvailableOnDevice(context: Context): Boolean {
+        val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            ?: return false
+        val memoryInfo = ActivityManager.MemoryInfo()
+        manager.getMemoryInfo(memoryInfo)
+        return !manager.isLowRamDevice &&
+            memoryInfo.totalMem >= MINIMUM_AI_TOTAL_RAM_BYTES
+    }
+
     const val DEFAULT_OVERLAP_SECONDS = 0.25f
     const val MIN_OVERLAP_SECONDS = 0.25f
     const val MAX_OVERLAP_SECONDS = 5f
@@ -98,8 +113,7 @@ internal object AiVocalRemover {
     private const val ARM64_DEFAULT_WINDOW_SECONDS = 60
     private const val ARM64_MAX_WINDOW_SECONDS = 60
     private const val ARMV7_DEFAULT_WINDOW_SECONDS = 20
-    // Keep individual inference windows short in the 32-bit address space.
-    private const val ARMV7_MAX_WINDOW_SECONDS = 20
+    private const val ARMV7_MAX_WINDOW_SECONDS = 30
 
     val DEFAULT_WINDOW_SECONDS: Int
         get() = if (Process.is64Bit()) ARM64_DEFAULT_WINDOW_SECONDS else ARMV7_DEFAULT_WINDOW_SECONDS
@@ -109,65 +123,40 @@ internal object AiVocalRemover {
 
     private const val LEGACY_PROFILE_WINDOW_SECONDS = 30
     private const val CRITICAL_AVAILABLE_RAM_BYTES = 512L * 1024L * 1024L
-    private const val LOW_RAM_DEVICE_MAX_BYTES = 2L * 1024L * 1024L * 1024L
+    private const val REDUCED_AVAILABLE_RAM_BYTES = 1_536L * 1024L * 1024L
 
     private data class AiThreadConfiguration(
         val count: Int,
         val availableRamBytes: Long?,
-        val totalRamBytes: Long?,
         val lowMemory: Boolean,
-        val lowRamMode: Boolean,
         val memoryThresholdBytes: Long?,
     )
 
-    private fun isLowRamMode(
-        activityManager: ActivityManager,
-        memoryInfo: ActivityManager.MemoryInfo,
-    ): Boolean {
-        val totalRam = memoryInfo.totalMem
-        return activityManager.isLowRamDevice ||
-            (totalRam > 0L && totalRam <= LOW_RAM_DEVICE_MAX_BYTES)
-    }
-
-    private fun isCriticalMemoryPressure(memoryInfo: ActivityManager.MemoryInfo): Boolean {
-        val criticalThreshold = maxOf(
-            CRITICAL_AVAILABLE_RAM_BYTES,
-            memoryInfo.threshold.coerceAtLeast(0L),
-        )
-        return memoryInfo.lowMemory ||
-            memoryInfo.availMem.coerceAtLeast(0L) <= criticalThreshold
-    }
-
     private fun selectThreadConfiguration(context: Context, cpuCount: Int): AiThreadConfiguration {
         val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-            ?: return AiThreadConfiguration(
-                count = if (Process.is64Bit()) minOf(cpuCount, 4) else minOf(cpuCount, 2),
-                availableRamBytes = null,
-                totalRamBytes = null,
-                lowMemory = false,
-                lowRamMode = false,
-                memoryThresholdBytes = null,
-            )
+            ?: return AiThreadConfiguration(cpuCount, null, false, null)
         val memoryInfo = ActivityManager.MemoryInfo()
         activityManager.getMemoryInfo(memoryInfo)
 
         val availableRam = memoryInfo.availMem.coerceAtLeast(0L)
-        val totalRam = memoryInfo.totalMem.takeIf { it > 0L }
         val memoryThreshold = memoryInfo.threshold.coerceAtLeast(0L)
-        val lowRamMode = isLowRamMode(activityManager, memoryInfo)
-        val criticalMemoryPressure = isCriticalMemoryPressure(memoryInfo)
-        val lowMemory = lowRamMode || criticalMemoryPressure
+        val criticalThreshold = maxOf(CRITICAL_AVAILABLE_RAM_BYTES, memoryThreshold)
+        val reducedThreadsThreshold = maxOf(
+            REDUCED_AVAILABLE_RAM_BYTES,
+            memoryThreshold.coerceAtMost(Long.MAX_VALUE / 2L) * 2L,
+        )
+        val lowMemory = activityManager.isLowRamDevice || memoryInfo.lowMemory ||
+            availableRam <= criticalThreshold
         val threads = when {
             lowMemory -> 1
-            !Process.is64Bit() -> minOf(2, cpuCount).coerceAtLeast(1)
-            else -> minOf(cpuCount, 4).coerceAtLeast(1)
+            availableRam <= reducedThreadsThreshold -> minOf(2, cpuCount).coerceAtLeast(1)
+            // Four workers measured faster than eight on the reference Pixel device.
+            else -> minOf(cpuCount, 4)
         }
         return AiThreadConfiguration(
             count = threads,
             availableRamBytes = availableRam,
-            totalRamBytes = totalRam,
             lowMemory = lowMemory,
-            lowRamMode = lowRamMode,
             memoryThresholdBytes = memoryThreshold,
         )
     }
@@ -223,8 +212,8 @@ internal object AiVocalRemover {
             ?: return normalized
         val memoryInfo = ActivityManager.MemoryInfo()
         activityManager.getMemoryInfo(memoryInfo)
-        val constrained = isLowRamMode(activityManager, memoryInfo) ||
-            isCriticalMemoryPressure(memoryInfo)
+        val constrained = activityManager.isLowRamDevice || memoryInfo.lowMemory ||
+            memoryInfo.availMem <= REDUCED_AVAILABLE_RAM_BYTES
         return if (constrained) {
             normalized.copy(windowSeconds = minOf(normalized.windowSeconds, MIN_WINDOW_SECONDS))
         } else normalized
@@ -579,6 +568,9 @@ internal object AiVocalRemover {
         onPreviewAvailable: suspend (AiSeparationPreview) -> Unit = {},
         onThreadCountSelected: (Int) -> Unit = {},
     ): AiSeparationFiles = withContext(Dispatchers.IO) {
+        check(isAvailableOnDevice(context)) {
+            "AI separation requires at least 3 GiB of RAM and is disabled on low-RAM devices."
+        }
         val normalizedSettings = settingsForDevice(context, settings)
         val safeStartMs = clipStartMs.coerceAtLeast(0)
         val safeEndMs = clipEndMs.coerceAtLeast(safeStartMs + 1)
@@ -606,25 +598,21 @@ internal object AiVocalRemover {
         val threadConfiguration = selectThreadConfiguration(context, availableProcessors)
         val threads = threadConfiguration.count
         val availableRamMb = threadConfiguration.availableRamBytes?.div(1024L * 1024L)
-        val totalRamMb = threadConfiguration.totalRamBytes?.div(1024L * 1024L)
         val memoryThresholdMb = threadConfiguration.memoryThresholdBytes?.div(1024L * 1024L)
         onThreadCountSelected(threads)
         Log.i(
             TAG,
             "AI init: profile=$profileId, range=$safeStartMs..$safeEndMs ms, " +
                 "is64BitProcess=${Process.is64Bit()}, cpuCount=$availableProcessors, " +
-                "totalRamMb=$totalRamMb, availableRamMb=$availableRamMb, " +
-                "memoryThresholdMb=$memoryThresholdMb, lowRamMode=${threadConfiguration.lowRamMode}, " +
+                "availableRamMb=$availableRamMb, memoryThresholdMb=$memoryThresholdMb, " +
                 "lowMemory=${threadConfiguration.lowMemory}, intraOpThreads=$threads, " +
-                "windowSeconds=${normalizedSettings.windowSeconds}; provider=" +
-                if (Process.is64Bit()) "NNAPI with CPU fallback" else "CPU",
+                "windowSeconds=${normalizedSettings.windowSeconds}; NNAPI preferred",
         )
         AppLogger.i(
             "AI",
             "engine config profile=$profileId range=$safeStartMs..$safeEndMs ms " +
-                "cpuCount=$availableProcessors totalRamMb=$totalRamMb availableRamMb=$availableRamMb " +
-                "lowRamMode=${threadConfiguration.lowRamMode} intraOpThreads=$threads " +
-                "windowSeconds=${normalizedSettings.windowSeconds} " +
+                "cpuCount=$availableProcessors availableRamMb=$availableRamMb " +
+                "intraOpThreads=$threads windowSeconds=${normalizedSettings.windowSeconds} " +
                 "overlapSeconds=${normalizedSettings.overlapSeconds}",
         )
         AppLogger.beginAiAttempt(
@@ -632,11 +620,12 @@ internal object AiVocalRemover {
             "profile=$profileId range=$safeStartMs..$safeEndMs ms " +
                 "process64Bit=${Process.is64Bit()} abi=${Build.SUPPORTED_ABIS.joinToString(",")} " +
                 "android=${Build.VERSION.RELEASE} api=${Build.VERSION.SDK_INT} " +
-                "cpuCount=$availableProcessors ramTotalMb=$totalRamMb ramAvailableMb=$availableRamMb " +
-                "lowRamMode=${threadConfiguration.lowRamMode} lowMemory=${threadConfiguration.lowMemory} " +
-                "threads=$threads windowSeconds=${normalizedSettings.windowSeconds} " +
+                "cpuCount=$availableProcessors ramAvailableMb=$availableRamMb " +
+                "lowMemory=${threadConfiguration.lowMemory} threads=$threads " +
+                "windowSeconds=${normalizedSettings.windowSeconds} " +
                 "overlapSeconds=${normalizedSettings.overlapSeconds}",
         )
+        AppLogger.aiAttempt("Memory at start: ${memorySnapshot(context)}")
         val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val wakeLock = powerManager?.newWakeLock(
             PowerManager.PARTIAL_WAKE_LOCK,
@@ -657,10 +646,7 @@ internal object AiVocalRemover {
                     "lastModified=${modelFile.lastModified()}",
             )
             AppLogger.aiAttempt("Memory before native engine creation: ${memorySnapshot(context)}")
-            AppLogger.aiAttempt(
-                "Creating native engine; requested provider=" +
-                    if (Process.is64Bit()) "NNAPI (CPU fallback)" else "CPU (32-bit compatibility mode)",
-            )
+            AppLogger.aiAttempt("Creating native engine; requested provider=NNAPI (CPU fallback)")
             engine = UvrNative.create(
                 modelPath = modelFile.absolutePath,
                 nativeLibraryDir = context.applicationInfo.nativeLibraryDir,

@@ -137,6 +137,9 @@ fun PlayerScreen(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
+    val aiAvailableOnDevice = remember(context) {
+        AiVocalRemover.isAvailableOnDevice(context)
+    }
     val view = LocalView.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
@@ -157,7 +160,9 @@ fun PlayerScreen(
     var loopEndMs by remember { mutableIntStateOf(0) }
     var pitchHalves by remember { mutableIntStateOf(0) }
     var isSeeking by remember { mutableStateOf(false) }
-    var selectedMode by remember { mutableStateOf(if (openAiTab) PlaybackMode.AI else PlaybackMode.LIVE) }
+    var selectedMode by remember {
+        mutableStateOf(if (openAiTab && aiAvailableOnDevice) PlaybackMode.AI else PlaybackMode.LIVE)
+    }
     var reductionIntensity by remember { mutableFloatStateOf(1f) }
     var aiProcessing by remember { mutableStateOf(false) }
     var aiCancelRequested by remember { mutableStateOf(false) }
@@ -174,7 +179,9 @@ fun PlayerScreen(
     var aiOutputSettings by remember { mutableStateOf<AiSeparationSettings?>(null) }
     var aiProcessingSettings by remember { mutableStateOf<AiSeparationSettings?>(null) }
     var aiProfileSelectedDuringProcessing by remember { mutableStateOf(false) }
-    var restoreSavedAiProfileOnEntry by remember { mutableStateOf(openAiTab) }
+    var restoreSavedAiProfileOnEntry by remember {
+        mutableStateOf(openAiTab && aiAvailableOnDevice)
+    }
     var aiResultsExpanded by remember { mutableStateOf(true) }
     var showRenameResultDialog by remember { mutableStateOf(false) }
     var resultRenameText by remember { mutableStateOf("") }
@@ -640,8 +647,14 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(activeQueueTask?.id) {
+    LaunchedEffect(activeQueueTask?.id, aiAvailableOnDevice) {
         val task = activeQueueTask ?: return@LaunchedEffect
+        if (!aiAvailableOnDevice) {
+            AppLogger.w("AI", "Canceled queued AI task because this device is below the RAM requirement.")
+            AiProcessingQueue.cancel(context, task.id)
+            selectedMode = PlaybackMode.LIVE
+            return@LaunchedEffect
+        }
         if (aiQueueTaskId != task.id) {
             aiQueueTaskId = task.id
             aiProcessing = true
@@ -803,7 +816,10 @@ fun PlayerScreen(
     }
 
     fun startAiSeparation(skipDownloadConfirmation: Boolean = false) {
-        if (aiProcessing) return
+        if (!aiAvailableOnDevice || aiProcessing) {
+            if (!aiAvailableOnDevice) selectedMode = PlaybackMode.LIVE
+            return
+        }
 
         val requestedSettings = currentAiSettings()
         val clipStart = loopStartMs.coerceAtLeast(0)
@@ -1584,16 +1600,18 @@ fun PlayerScreen(
                             ),
                         )
                         Spacer(Modifier.width(8.dp))
-                        FilterChip(
-                            selected = selectedMode == PlaybackMode.AI,
-                            enabled = !exportInProgress,
-                            onClick = { selectAiMode() },
-                            label = { Text(context.getString(R.string.ai_split)) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primary,
-                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-                            ),
-                        )
+                        if (aiAvailableOnDevice) {
+                            FilterChip(
+                                selected = selectedMode == PlaybackMode.AI,
+                                enabled = !exportInProgress,
+                                onClick = { selectAiMode() },
+                                label = { Text(context.getString(R.string.ai_split)) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                                ),
+                            )
+                        }
                     }
                 }
             }
