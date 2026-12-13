@@ -98,6 +98,7 @@ internal object ProcessExitDiagnostics {
         else -> "UNKNOWN"
     }
 
+    @RequiresApi(Build.VERSION_CODES.R)
     private fun statusDescription(info: ApplicationExitInfo): String {
         val status = info.status
         if (info.reason != ApplicationExitInfo.REASON_SIGNALED &&
@@ -129,6 +130,7 @@ internal object ProcessExitDiagnostics {
     private fun formatTimestamp(timestamp: Long): String =
         SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS Z", Locale.US).format(Date(timestamp))
 
+    @RequiresApi(Build.VERSION_CODES.R)
     private fun appendTrace(output: StringBuilder, info: ApplicationExitInfo) {
         if (info.reason != ApplicationExitInfo.REASON_ANR &&
             info.reason != ApplicationExitInfo.REASON_CRASH_NATIVE
