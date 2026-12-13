@@ -7,6 +7,7 @@ import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
+import android.os.Build
 import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
@@ -570,6 +571,16 @@ internal object AiVocalRemover {
                 "intraOpThreads=$threads windowSeconds=${normalizedSettings.windowSeconds} " +
                 "overlapSeconds=${normalizedSettings.overlapSeconds}",
         )
+        AppLogger.beginAiAttempt(
+            context,
+            "profile=$profileId range=$safeStartMs..$safeEndMs ms " +
+                "process64Bit=${Process.is64Bit()} abi=${Build.SUPPORTED_ABIS.joinToString(",")} " +
+                "android=${Build.VERSION.RELEASE} api=${Build.VERSION.SDK_INT} " +
+                "cpuCount=$availableProcessors ramAvailableMb=$availableRamMb " +
+                "lowMemory=${threadConfiguration.lowMemory} threads=$threads " +
+                "windowSeconds=${normalizedSettings.windowSeconds} " +
+                "overlapSeconds=${normalizedSettings.overlapSeconds}",
+        )
         val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val wakeLock = powerManager?.newWakeLock(
             PowerManager.PARTIAL_WAKE_LOCK,
@@ -581,12 +592,24 @@ internal object AiVocalRemover {
         var engine = 0L
         var compressedMusicFile: File? = null
         var compressedVocalsFile: File? = null
+        var aiAttemptFinished = false
         try {
+            AppLogger.aiAttempt("Checking/downloading the ONNX model")
+            val modelFile = UvrModelDownloader.ensureModel(context, onDownloadProgress)
+            AppLogger.aiAttempt(
+                "Model ready: exists=${modelFile.isFile} bytes=${modelFile.length()} " +
+                    "lastModified=${modelFile.lastModified()}",
+            )
+            AppLogger.aiAttempt(
+                "Creating native engine; requested provider=" +
+                    if (Process.is64Bit()) "NNAPI (CPU fallback)" else "CPU (32-bit compatibility mode)",
+            )
             engine = UvrNative.create(
-                modelPath = UvrModelDownloader.ensureModel(context, onDownloadProgress).absolutePath,
+                modelPath = modelFile.absolutePath,
                 nativeLibraryDir = context.applicationInfo.nativeLibraryDir,
                 numThreads = threads,
             )
+            AppLogger.aiAttempt("Native engine created: handleValid=${engine != 0L}")
             if (engine == 0L) {
                 throw IllegalStateException("Could not initialize the AI separation engine.")
             }
@@ -668,8 +691,14 @@ internal object AiVocalRemover {
                 createdAt = System.currentTimeMillis(),
             )
             onProgress(1f)
+            AppLogger.finishAiAttempt(
+                "SUCCESS: musicBytes=${musicFinalFile.length()} vocalsBytes=${vocalsFinalFile.length()}",
+            )
+            aiAttemptFinished = true
             AiSeparationFiles(musicFinalFile, vocalsFinalFile)
         } catch (error: OutOfMemoryError) {
+            AppLogger.finishAiAttempt("FAILED with OutOfMemoryError: ${error.message}")
+            aiAttemptFinished = true
             musicWavFile.delete()
             vocalsWavFile.delete()
             musicInstallFile.delete()
@@ -678,6 +707,10 @@ internal object AiVocalRemover {
             vocalsFinalFile.delete()
             throw error
         } catch (error: Exception) {
+            AppLogger.finishAiAttempt(
+                "FAILED with ${error.javaClass.simpleName}: ${error.localizedMessage}",
+            )
+            aiAttemptFinished = true
             musicWavFile.delete()
             vocalsWavFile.delete()
             musicInstallFile.delete()
@@ -686,6 +719,9 @@ internal object AiVocalRemover {
             vocalsFinalFile.delete()
             throw error
         } finally {
+            if (!aiAttemptFinished) {
+                AppLogger.finishAiAttempt("ABORTED: cleanup reached before a terminal result")
+            }
             compressedMusicFile?.delete()
             compressedVocalsFile?.delete()
             musicWavFile.delete()
@@ -883,12 +919,14 @@ internal object AiVocalRemover {
             var lastProgress = 0f
             val bufferInfo = MediaCodec.BufferInfo()
 
+            var inferenceChunkIndex = 0
             suspend fun separateChunk(
                 frameCount: Int,
                 trimLeading: Boolean,
                 trimTrailing: Boolean,
             ) {
                 currentCoroutineContext().ensureActive()
+                inferenceChunkIndex++
                 val left = buffer.leftCopy(frameCount)
                 val right = buffer.rightCopy(frameCount)
                 val inferenceStartedMs = SystemClock.elapsedRealtime()
@@ -899,6 +937,12 @@ internal object AiVocalRemover {
                     0L
                 }
                 val processedBeforeChunk = processedInputFrames
+                AppLogger.aiAttempt(
+                    "Inference chunk #$inferenceChunkIndex ENTER: frames=$frameCount " +
+                        "seconds=${frameCount.toDouble() / sampleRate.coerceAtLeast(1)} " +
+                        "sampleRate=$sampleRate leftBytes=${left.size * Float.SIZE_BYTES} " +
+                        "rightBytes=${right.size * Float.SIZE_BYTES}",
+                )
                 val separated = try {
                     UvrNative.process(engine, sampleRate, left, right) { modelProgress ->
                         if (totalInputFrames > 0L) {
@@ -918,6 +962,10 @@ internal object AiVocalRemover {
                     }
                     throw error
                 }
+                AppLogger.aiAttempt(
+                    "Inference chunk #$inferenceChunkIndex RETURN: sampleRate=${separated.sampleRate} " +
+                        "vocalsSamples=${separated.vocalsLeft.size} musicSamples=${separated.instrumentalLeft.size}",
+                )
                 chunkContext.ensureActive()
                 val inferenceElapsedMs = SystemClock.elapsedRealtime() - inferenceStartedMs
                 val audioDurationMs = frameCount * 1_000L / sampleRate.coerceAtLeast(1)

@@ -20,6 +20,7 @@ object AppLogger {
     private const val MAX_LOG_BYTES = 512L * 1024L
     private const val BACKUP_COUNT = 4
     private const val MAX_READ_CHARS = 5 * 512 * 1024
+    private const val MAX_AI_ATTEMPT_FILES = 8
     private val lock = Any()
     private val writer = Executors.newSingleThreadExecutor { task ->
         Thread(task, "ReVocal-log-writer").apply { isDaemon = true }
@@ -28,20 +29,75 @@ object AppLogger {
     @Volatile
     private var logFile: File? = null
 
+    @Volatile
+    private var activeAiAttemptFile: File? = null
+
     fun initialize(context: Context) {
         val file = File(context.applicationContext.filesDir, "logs/$LOG_FILE_NAME")
         file.parentFile?.mkdirs()
-        // Drain queued writes before rotating. Activity recreation must not move
-        // a previous session's pending records into the new session.
-        runCatching {
-            writer.submit {
-                synchronized(lock) {
-                    if (file.isFile && file.length() > 0L) rotateLocked(file)
-                }
-            }.get(3, TimeUnit.SECONDS)
+        val isNewProcess = synchronized(lock) {
+            // MainActivity can be recreated several times in one process. Rotate
+            // only once per process, otherwise one session is split over backups.
+            if (logFile?.absolutePath == file.absolutePath) {
+                false
+            } else {
+                if (file.isFile && file.length() > 0L) rotateLocked(file)
+                logFile = file
+                true
+            }
         }
-        synchronized(lock) { logFile = file }
-        i("App", "Application session started")
+        if (isNewProcess) i("App", "Application session started")
+    }
+
+    /**
+     * Starts a separate, synchronously persisted trace for one AI run.
+     * It is not rotated with the normal session log, so a native crash cannot
+     * erase the last known processing stage on the next launch.
+     */
+    fun beginAiAttempt(context: Context, details: String) {
+        val directory = File(context.applicationContext.filesDir, "logs/ai-attempts")
+        runCatching { directory.mkdirs() }
+        val target = File(
+            directory,
+            "ai-${System.currentTimeMillis()}-${android.os.Process.myPid()}-${System.nanoTime()}.log",
+        )
+        synchronized(lock) {
+            activeAiAttemptFile = target
+            appendAiAttemptLocked(target, "BEGIN: $details")
+            directory.listFiles().orEmpty()
+                .filter { it.isFile && it.name.endsWith(".log") }
+                .sortedByDescending { it.lastModified() }
+                .drop(MAX_AI_ATTEMPT_FILES)
+                .forEach { it.delete() }
+        }
+    }
+
+    /** Writes and fsyncs one breadcrumb before entering a native operation. */
+    fun aiAttempt(stage: String) {
+        val target = activeAiAttemptFile ?: return
+        synchronized(lock) { appendAiAttemptLocked(target, stage) }
+    }
+
+    /** Closes the current AI attempt with a durable result marker. */
+    fun finishAiAttempt(result: String) {
+        val target = activeAiAttemptFile ?: return
+        synchronized(lock) {
+            appendAiAttemptLocked(target, "END: $result")
+            if (activeAiAttemptFile == target) activeAiAttemptFile = null
+        }
+    }
+
+    private fun appendAiAttemptLocked(target: File, message: String) {
+        runCatching {
+            target.parentFile?.mkdirs()
+            val timestamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
+                .format(Date())
+            val bytes = "$timestamp AI: $message\\n".toByteArray(Charsets.UTF_8)
+            FileOutputStream(target, true).use { output ->
+                output.write(bytes)
+                output.fd.sync()
+            }
+        }
     }
 
     fun d(tag: String, message: String) = enqueue("DEBUG", tag, message, null)
@@ -99,31 +155,40 @@ object AppLogger {
 
     fun readLogs(): String {
         val target = logFile ?: return "Logger has not been initialized."
-        val task = runCatching {
-            writer.submit<String> {
-                synchronized(lock) {
-                    buildString {
-                        for (index in BACKUP_COUNT downTo 1) {
-                            val backup = File(target.parentFile, "$LOG_FILE_NAME.$index")
-                            if (backup.isFile) {
-                                append(backup.readText(Charsets.UTF_8))
-                                if (isNotEmpty() && last() != '\n') append('\n')
-                            }
-                        }
-                        if (target.isFile) append(target.readText(Charsets.UTF_8))
+        // Flush queued ordinary records first. If this times out, still read every
+        // retained file rather than falling back to the current session alone.
+        runCatching { writer.submit {}.get(3, TimeUnit.SECONDS) }
+        val content = synchronized(lock) {
+            buildString {
+                for (index in BACKUP_COUNT downTo 1) {
+                    val backup = File(target.parentFile, "$LOG_FILE_NAME.$index")
+                    if (backup.isFile) {
+                        append(backup.readText(Charsets.UTF_8))
+                        if (isNotEmpty() && last() != '\n') append('\n')
                     }
                 }
+                if (target.isFile) {
+                    append(target.readText(Charsets.UTF_8))
+                    if (isNotEmpty() && last() != '\n') append('\n')
+                }
+
+                val attemptsDirectory = File(target.parentFile, "ai-attempts")
+                val attempts = attemptsDirectory.listFiles().orEmpty()
+                    .filter { it.isFile && it.name.endsWith(".log") }
+                    .sortedBy { it.lastModified() }
+                    .takeLast(MAX_AI_ATTEMPT_FILES)
+                attempts.forEach { attempt ->
+                    append("\n===== ")
+                    append(attempt.name)
+                    append(" =====\n")
+                    append(attempt.readText(Charsets.UTF_8))
+                    if (isNotEmpty() && last() != '\n') append('\n')
+                }
             }
-        }.getOrNull()
-        val content = runCatching {
-            task?.get(3, TimeUnit.SECONDS)
-                ?: target.takeIf { it.isFile }?.readText(Charsets.UTF_8).orEmpty()
-        }.getOrElse { error ->
-            "Unable to read the log: ${error.javaClass.simpleName}: ${error.message}"
         }
         if (content.isBlank()) return "No log entries yet."
         return if (content.length > MAX_READ_CHARS) {
-            "[Earlier log content omitted; showing the most recent sessions]\n" +
+            "[Earlier log content omitted; showing the most recent sessions and AI attempts]\n" +
                 content.takeLast(MAX_READ_CHARS)
         } else content
     }

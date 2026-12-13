@@ -2,7 +2,7 @@ package com.freetushkan.revocal.audio
 
 import android.os.Build
 import android.os.Process
-import android.util.Log
+import com.freetushkan.revocal.util.AppLogger
 
 /** Progress callback from an internal UVR window; true requests cancellation. */
 internal fun interface NativeProgressListener {
@@ -54,7 +54,13 @@ object UvrNative {
             )
         }
         ensureLoaded()
-        return nativeCreate(modelPath, nativeLibraryDir, numThreads)
+        val preferNnapi = Process.is64Bit()
+        AppLogger.aiAttempt(
+            "UvrNative.nativeCreate ENTER: threads=$numThreads preferNnapi=$preferNnapi",
+        )
+        val result = nativeCreate(modelPath, nativeLibraryDir, numThreads, preferNnapi)
+        AppLogger.aiAttempt("UvrNative.nativeCreate RETURN: handleValid=${result != 0L}")
+        return result
     }
 
     internal fun process(
@@ -73,16 +79,23 @@ object UvrNative {
         val progressListener = if (Process.is64Bit()) {
             NativeProgressListener(onProgress)
         } else {
-            Log.i(TAG, "ARMv7: using per-window progress updates (JNI callback disabled)")
             null
         }
-        return nativeProcess(
+        AppLogger.aiAttempt(
+            "UvrNative.nativeProcess ENTER: samples=${left.size} sampleRate=$sampleRate " +
+                "callbackEnabled=${progressListener != null}",
+        )
+        val result = nativeProcess(
             handle,
             sampleRate,
             left,
             right,
             progressListener,
         )
+        AppLogger.aiAttempt(
+            "UvrNative.nativeProcess RETURN: samples=${result.vocalsLeft.size} outputRate=${result.sampleRate}",
+        )
+        return result
     }
 
     fun destroy(handle: Long) {
@@ -93,6 +106,7 @@ object UvrNative {
         modelPath: String,
         nativeLibraryDir: String,
         numThreads: Int,
+        preferNnapi: Boolean,
     ): Long
 
     private external fun nativeProcess(
@@ -105,5 +119,4 @@ object UvrNative {
 
     private external fun nativeDestroy(handle: Long)
 
-    private const val TAG = "UvrNative"
 }
