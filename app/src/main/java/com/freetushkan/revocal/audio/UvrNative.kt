@@ -54,7 +54,7 @@ object UvrNative {
             )
         }
         ensureLoaded()
-        val preferNnapi = Process.is64Bit() && numThreads >= 3
+        val preferNnapi = Process.is64Bit()
         AppLogger.aiAttempt(
             "UvrNative.nativeCreate ENTER: threads=$numThreads preferNnapi=$preferNnapi",
         )
@@ -68,23 +68,30 @@ object UvrNative {
         sampleRate: Int,
         left: FloatArray,
         right: FloatArray,
+        onProgress: (Float) -> Boolean,
     ): NativeSeparationResult {
         ensureLoaded()
 
-        // Never call from the native inference worker back into the JVM. On all ABIs,
-        // AI progress and cancellation are handled between complete app-level windows.
+        // Keep the JNI progress callback on 64-bit Android. ARMv7 reports progress
+        // between app-level windows to avoid callbacks from its native worker.
+        val progressListener = if (Process.is64Bit()) {
+            NativeProgressListener(onProgress)
+        } else {
+            null
+        }
         AppLogger.aiAttempt(
-            "UvrNative.nativeProcess ENTER: samples=${left.size} sampleRate=$sampleRate callbackEnabled=false",
+            "UvrNative.nativeProcess ENTER: samples=\${left.size} sampleRate=$sampleRate " +
+                "callbackEnabled=\${progressListener != null}",
         )
         val result = nativeProcess(
             handle,
             sampleRate,
             left,
             right,
-            null,
+            progressListener,
         )
         AppLogger.aiAttempt(
-            "UvrNative.nativeProcess RETURN: samples=${result.vocalsLeft.size} outputRate=${result.sampleRate}",
+            "UvrNative.nativeProcess RETURN: samples=\${result.vocalsLeft.size} outputRate=\${result.sampleRate}",
         )
         return result
     }

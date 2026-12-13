@@ -8,6 +8,7 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
 import android.os.Build
+import android.os.Debug
 import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
@@ -108,46 +109,94 @@ internal object AiVocalRemover {
 
     private const val LEGACY_PROFILE_WINDOW_SECONDS = 30
     private const val CRITICAL_AVAILABLE_RAM_BYTES = 512L * 1024L * 1024L
-    // A 60-second UVR window with four workers was unstable on devices that had
-    // about 2 GB free RAM at the start of inference. Prefer 20-second windows and
-    // two CPU workers before memory pressure becomes critical.
-    private const val REDUCED_AVAILABLE_RAM_BYTES = 2_560L * 1024L * 1024L
+    private const val LOW_RAM_DEVICE_MAX_BYTES = 2L * 1024L * 1024L * 1024L
 
     private data class AiThreadConfiguration(
         val count: Int,
         val availableRamBytes: Long?,
+        val totalRamBytes: Long?,
         val lowMemory: Boolean,
+        val lowRamMode: Boolean,
         val memoryThresholdBytes: Long?,
     )
 
+    private fun isLowRamMode(
+        activityManager: ActivityManager,
+        memoryInfo: ActivityManager.MemoryInfo,
+    ): Boolean {
+        val totalRam = memoryInfo.totalMem
+        return activityManager.isLowRamDevice ||
+            (totalRam > 0L && totalRam <= LOW_RAM_DEVICE_MAX_BYTES)
+    }
+
+    private fun isCriticalMemoryPressure(memoryInfo: ActivityManager.MemoryInfo): Boolean {
+        val criticalThreshold = maxOf(
+            CRITICAL_AVAILABLE_RAM_BYTES,
+            memoryInfo.threshold.coerceAtLeast(0L),
+        )
+        return memoryInfo.lowMemory ||
+            memoryInfo.availMem.coerceAtLeast(0L) <= criticalThreshold
+    }
+
     private fun selectThreadConfiguration(context: Context, cpuCount: Int): AiThreadConfiguration {
         val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-            ?: return AiThreadConfiguration(cpuCount, null, false, null)
+            ?: return AiThreadConfiguration(
+                count = if (Process.is64Bit()) minOf(cpuCount, 4) else minOf(cpuCount, 2),
+                availableRamBytes = null,
+                totalRamBytes = null,
+                lowMemory = false,
+                lowRamMode = false,
+                memoryThresholdBytes = null,
+            )
         val memoryInfo = ActivityManager.MemoryInfo()
         activityManager.getMemoryInfo(memoryInfo)
 
         val availableRam = memoryInfo.availMem.coerceAtLeast(0L)
+        val totalRam = memoryInfo.totalMem.takeIf { it > 0L }
         val memoryThreshold = memoryInfo.threshold.coerceAtLeast(0L)
-        val criticalThreshold = maxOf(CRITICAL_AVAILABLE_RAM_BYTES, memoryThreshold)
-        val reducedThreadsThreshold = maxOf(
-            REDUCED_AVAILABLE_RAM_BYTES,
-            memoryThreshold.coerceAtMost(Long.MAX_VALUE / 2L) * 2L,
-        )
-        val lowMemory = activityManager.isLowRamDevice || memoryInfo.lowMemory ||
-            availableRam <= criticalThreshold
+        val lowRamMode = isLowRamMode(activityManager, memoryInfo)
+        val criticalMemoryPressure = isCriticalMemoryPressure(memoryInfo)
+        val lowMemory = lowRamMode || criticalMemoryPressure
         val threads = when {
             lowMemory -> 1
             !Process.is64Bit() -> minOf(2, cpuCount).coerceAtLeast(1)
-            availableRam <= reducedThreadsThreshold -> minOf(2, cpuCount).coerceAtLeast(1)
-            // Four workers measured faster than eight on the reference Pixel device.
-            else -> minOf(cpuCount, 4)
+            else -> minOf(cpuCount, 4).coerceAtLeast(1)
         }
         return AiThreadConfiguration(
             count = threads,
             availableRamBytes = availableRam,
+            totalRamBytes = totalRam,
             lowMemory = lowMemory,
+            lowRamMode = lowRamMode,
             memoryThresholdBytes = memoryThreshold,
         )
+    }
+
+    private fun memorySnapshot(context: Context): String {
+        val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val systemMemory = ActivityManager.MemoryInfo()
+        if (activityManager != null) activityManager.getMemoryInfo(systemMemory)
+
+        val processMemory = Debug.MemoryInfo()
+        val pssMb = runCatching {
+            Debug.getMemoryInfo(processMemory)
+            processMemory.totalPss.toLong() / 1024L
+        }.getOrNull()
+        val rssMb = runCatching {
+            File("/proc/self/status").useLines { lines ->
+                lines.firstOrNull { it.startsWith("VmRSS:") }
+                    ?.substringAfter(':')
+                    ?.trim()
+                    ?.substringBefore(' ')
+                    ?.toLongOrNull()
+                    ?.div(1024L)
+            }
+        }.getOrNull()
+
+        return "totalRamMb=\${systemMemory.totalMem / (1024L * 1024L)} " +
+            "availableRamMb=\${systemMemory.availMem / (1024L * 1024L)} " +
+            "systemLowMemory=\${systemMemory.lowMemory} " +
+            "processPssMb=$pssMb processRssMb=$rssMb"
     }
 
     private val LEGACY_PROFILE_OVERLAPS = floatArrayOf(        2f,
@@ -174,8 +223,8 @@ internal object AiVocalRemover {
             ?: return normalized
         val memoryInfo = ActivityManager.MemoryInfo()
         activityManager.getMemoryInfo(memoryInfo)
-        val constrained = activityManager.isLowRamDevice || memoryInfo.lowMemory ||
-            memoryInfo.availMem <= REDUCED_AVAILABLE_RAM_BYTES
+        val constrained = isLowRamMode(activityManager, memoryInfo) ||
+            isCriticalMemoryPressure(memoryInfo)
         return if (constrained) {
             normalized.copy(windowSeconds = minOf(normalized.windowSeconds, MIN_WINDOW_SECONDS))
         } else normalized
@@ -557,22 +606,25 @@ internal object AiVocalRemover {
         val threadConfiguration = selectThreadConfiguration(context, availableProcessors)
         val threads = threadConfiguration.count
         val availableRamMb = threadConfiguration.availableRamBytes?.div(1024L * 1024L)
+        val totalRamMb = threadConfiguration.totalRamBytes?.div(1024L * 1024L)
         val memoryThresholdMb = threadConfiguration.memoryThresholdBytes?.div(1024L * 1024L)
         onThreadCountSelected(threads)
         Log.i(
             TAG,
             "AI init: profile=$profileId, range=$safeStartMs..$safeEndMs ms, " +
                 "is64BitProcess=${Process.is64Bit()}, cpuCount=$availableProcessors, " +
-                "availableRamMb=$availableRamMb, memoryThresholdMb=$memoryThresholdMb, " +
+                "totalRamMb=$totalRamMb, availableRamMb=$availableRamMb, " +
+                "memoryThresholdMb=$memoryThresholdMb, lowRamMode=${threadConfiguration.lowRamMode}, " +
                 "lowMemory=${threadConfiguration.lowMemory}, intraOpThreads=$threads, " +
                 "windowSeconds=${normalizedSettings.windowSeconds}; provider=" +
-                if (Process.is64Bit() && threads >= 3) "NNAPI with CPU fallback" else "CPU",
+                if (Process.is64Bit()) "NNAPI with CPU fallback" else "CPU",
         )
         AppLogger.i(
             "AI",
             "engine config profile=$profileId range=$safeStartMs..$safeEndMs ms " +
-                "cpuCount=$availableProcessors availableRamMb=$availableRamMb " +
-                "intraOpThreads=$threads windowSeconds=${normalizedSettings.windowSeconds} " +
+                "cpuCount=$availableProcessors totalRamMb=$totalRamMb availableRamMb=$availableRamMb " +
+                "lowRamMode=${threadConfiguration.lowRamMode} intraOpThreads=$threads " +
+                "windowSeconds=${normalizedSettings.windowSeconds} " +
                 "overlapSeconds=${normalizedSettings.overlapSeconds}",
         )
         AppLogger.beginAiAttempt(
@@ -580,9 +632,9 @@ internal object AiVocalRemover {
             "profile=$profileId range=$safeStartMs..$safeEndMs ms " +
                 "process64Bit=${Process.is64Bit()} abi=${Build.SUPPORTED_ABIS.joinToString(",")} " +
                 "android=${Build.VERSION.RELEASE} api=${Build.VERSION.SDK_INT} " +
-                "cpuCount=$availableProcessors ramAvailableMb=$availableRamMb " +
-                "lowMemory=${threadConfiguration.lowMemory} threads=$threads " +
-                "windowSeconds=${normalizedSettings.windowSeconds} " +
+                "cpuCount=$availableProcessors ramTotalMb=$totalRamMb ramAvailableMb=$availableRamMb " +
+                "lowRamMode=${threadConfiguration.lowRamMode} lowMemory=${threadConfiguration.lowMemory} " +
+                "threads=$threads windowSeconds=${normalizedSettings.windowSeconds} " +
                 "overlapSeconds=${normalizedSettings.overlapSeconds}",
         )
         val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
@@ -604,6 +656,7 @@ internal object AiVocalRemover {
                 "Model ready: exists=${modelFile.isFile} bytes=${modelFile.length()} " +
                     "lastModified=${modelFile.lastModified()}",
             )
+            AppLogger.aiAttempt("Memory before native engine creation: ${memorySnapshot(context)}")
             AppLogger.aiAttempt(
                 "Creating native engine; requested provider=" +
                     if (Process.is64Bit()) "NNAPI (CPU fallback)" else "CPU (32-bit compatibility mode)",
@@ -614,6 +667,7 @@ internal object AiVocalRemover {
                 numThreads = threads,
             )
             AppLogger.aiAttempt("Native engine created: handleValid=${engine != 0L}")
+            AppLogger.aiAttempt("Memory after native engine creation: ${memorySnapshot(context)}")
             if (engine == 0L) {
                 throw IllegalStateException("Could not initialize the AI separation engine.")
             }
@@ -935,14 +989,30 @@ internal object AiVocalRemover {
                 val right = buffer.rightCopy(frameCount)
                 val inferenceStartedMs = SystemClock.elapsedRealtime()
                 val chunkContext = currentCoroutineContext()
+                val totalInputFrames = if (durationUs > 0L) {
+                    selectedDurationUs * sampleRate / 1_000_000L
+                } else {
+                    0L
+                }
+                val processedBeforeChunk = processedInputFrames
                 AppLogger.aiAttempt(
                     "Inference chunk #$inferenceChunkIndex ENTER: frames=$frameCount " +
                         "seconds=${frameCount.toDouble() / sampleRate.coerceAtLeast(1)} " +
                         "sampleRate=$sampleRate leftBytes=${left.size * Float.SIZE_BYTES} " +
-                        "rightBytes=${right.size * Float.SIZE_BYTES}",
+                        "rightBytes=${right.size * Float.SIZE_BYTES} " +
+                        "memoryBefore=${memorySnapshot(context)}",
                 )
                 val separated = try {
-                    UvrNative.process(engine, sampleRate, left, right)
+                    UvrNative.process(engine, sampleRate, left, right) { modelProgress ->
+                        if (totalInputFrames > 0L) {
+                            val currentInputFrame = processedBeforeChunk +
+                                (frameCount * modelProgress.coerceIn(0f, 1f)).toLong()
+                            val overallProgress = 0.90f *
+                                (currentInputFrame.toFloat() / totalInputFrames).coerceIn(0f, 1f)
+                            onProgress(overallProgress)
+                        }
+                        !chunkContext.isActive
+                    }
                 } catch (error: Exception) {
                     if (!chunkContext.isActive) {
                         throw CancellationException("AI separation canceled by the user.").also {
@@ -953,7 +1023,8 @@ internal object AiVocalRemover {
                 }
                 AppLogger.aiAttempt(
                     "Inference chunk #$inferenceChunkIndex RETURN: sampleRate=${separated.sampleRate} " +
-                        "vocalsSamples=${separated.vocalsLeft.size} musicSamples=${separated.instrumentalLeft.size}",
+                        "vocalsSamples=${separated.vocalsLeft.size} musicSamples=${separated.instrumentalLeft.size} " +
+                        "memoryAfter=${memorySnapshot(context)}",
                 )
                 chunkContext.ensureActive()
                 val inferenceElapsedMs = SystemClock.elapsedRealtime() - inferenceStartedMs
