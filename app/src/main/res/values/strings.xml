@@ -155,7 +155,7 @@
     <string name="log_export_failed">Could not export the diagnostic log.</string>
     <string name="clear_all_logs">Clear all logs</string>
     <string name="clear_logs_title">Clear all logs?</string>
-    <string name="clear_logs_confirmation">This permanently deletes the current log, saved session logs, and AI diagnostic traces. Audio files and generated results are not affected. Android's own process-exit history is controlled by the system and may still appear in future reports.</string>
+    <string name="clear_logs_confirmation">This permanently deletes the current log, saved session logs, and AI diagnostic traces. Audio files and generated results are not affected. Process-exit history retained by Android is system-managed and may still appear in future reports.</string>
     <string name="logs_cleared">All diagnostic logs have been deleted.</string>
     <string name="logs_clear_failed">Some diagnostic logs could not be deleted. Try again.</string>
     <string name="external_import">Import from other apps</string>
