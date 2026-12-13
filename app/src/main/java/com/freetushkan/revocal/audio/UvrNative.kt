@@ -1,6 +1,8 @@
 package com.freetushkan.revocal.audio
 
 import android.os.Build
+import android.os.Process
+import android.util.Log
 
 /** Progress callback from an internal UVR window; true requests cancellation. */
 internal fun interface NativeProgressListener {
@@ -63,12 +65,23 @@ object UvrNative {
         onProgress: (Float) -> Boolean,
     ): NativeSeparationResult {
         ensureLoaded()
+
+        // Avoid calling back from native inference into the JVM on 32-bit ARM.
+        // On ARMv7, progress is still reported by AiVocalRemover after each complete
+        // model window. This removes a fragile JNI transition from the native worker
+        // thread while keeping cancellation checks between windows.
+        val progressListener = if (Process.is64Bit()) {
+            NativeProgressListener(onProgress)
+        } else {
+            Log.i(TAG, "ARMv7: using per-window progress updates (JNI callback disabled)")
+            null
+        }
         return nativeProcess(
             handle,
             sampleRate,
             left,
             right,
-            NativeProgressListener(onProgress),
+            progressListener,
         )
     }
 
@@ -87,8 +100,10 @@ object UvrNative {
         sampleRate: Int,
         left: FloatArray,
         right: FloatArray,
-        progressListener: NativeProgressListener,
+        progressListener: NativeProgressListener?,
     ): NativeSeparationResult
 
     private external fun nativeDestroy(handle: Long)
+
+    private const val TAG = "UvrNative"
 }

@@ -96,7 +96,8 @@ internal object AiVocalRemover {
     private const val ARM64_DEFAULT_WINDOW_SECONDS = 60
     private const val ARM64_MAX_WINDOW_SECONDS = 60
     private const val ARMV7_DEFAULT_WINDOW_SECONDS = 20
-    private const val ARMV7_MAX_WINDOW_SECONDS = 30
+    // Keep individual inference windows short in the 32-bit address space.
+    private const val ARMV7_MAX_WINDOW_SECONDS = 20
 
     val DEFAULT_WINDOW_SECONDS: Int
         get() = if (Process.is64Bit()) ARM64_DEFAULT_WINDOW_SECONDS else ARMV7_DEFAULT_WINDOW_SECONDS
@@ -132,6 +133,7 @@ internal object AiVocalRemover {
             availableRam <= criticalThreshold
         val threads = when {
             lowMemory -> 1
+            !Process.is64Bit() -> minOf(2, cpuCount).coerceAtLeast(1)
             availableRam <= reducedThreadsThreshold -> minOf(2, cpuCount).coerceAtLeast(1)
             // Four workers measured faster than eight on the reference Pixel device.
             else -> minOf(cpuCount, 4)
