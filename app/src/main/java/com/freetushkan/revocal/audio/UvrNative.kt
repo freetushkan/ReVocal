@@ -80,8 +80,8 @@ object UvrNative {
             null
         }
         AppLogger.aiAttempt(
-            "UvrNative.nativeProcess ENTER: samples=\${left.size} sampleRate=$sampleRate " +
-                "callbackEnabled=\${progressListener != null}",
+            "UvrNative.nativeProcess ENTER: samples=${left.size} sampleRate=$sampleRate " +
+                "callbackEnabled=${progressListener != null}",
         )
         val result = nativeProcess(
             handle,
@@ -91,7 +91,7 @@ object UvrNative {
             progressListener,
         )
         AppLogger.aiAttempt(
-            "UvrNative.nativeProcess RETURN: samples=\${result.vocalsLeft.size} outputRate=\${result.sampleRate}",
+            "UvrNative.nativeProcess RETURN: samples=${result.vocalsLeft.size} outputRate=${result.sampleRate}",
         )
         return result
     }

@@ -193,9 +193,9 @@ internal object AiVocalRemover {
             }
         }.getOrNull()
 
-        return "totalRamMb=\${systemMemory.totalMem / (1024L * 1024L)} " +
-            "availableRamMb=\${systemMemory.availMem / (1024L * 1024L)} " +
-            "systemLowMemory=\${systemMemory.lowMemory} " +
+        return "totalRamMb=${systemMemory.totalMem / (1024L * 1024L)} " +
+            "availableRamMb=${systemMemory.availMem / (1024L * 1024L)} " +
+            "systemLowMemory=${systemMemory.lowMemory} " +
             "processPssMb=$pssMb processRssMb=$rssMb"
     }
 
