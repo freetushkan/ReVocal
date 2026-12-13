@@ -40,7 +40,7 @@ are temporary and deleted after encoding. AI playback uses two synchronized
 players with shared seeking, pitch and periodic drift correction. Independent
 music and vocal sliders control both playback and the final mix. Save and Share
 export one mixed M4A using the selected gains. The quality/speed slider changes
-only the overlap between 30-second app windows (2.0 to 0.75 seconds); the UVR
+only the overlap between processing windows (2.0 to 0.75 seconds); the UVR
 model's own 15-second window and input sample rate are unchanged. Lower overlap
 reduces repeated inference at boundaries but may make transitions more audible.
 Progress is reported by the model's internal window callback and the remaining
@@ -48,10 +48,16 @@ time estimate is smoothed from observed processing speed. Users can cancel
 between UVR windows. The original audio file is never modified. Incomplete
 temporary files are discarded on retry.
 
-The inference thread count is bounded by the reported CPU count (2–8). Using
-twice as many threads as physical cores is not assumed to be faster: it can
-increase scheduling and thermal overhead. Optimal settings require device-level
-benchmarks; no specific acceleration or timing is guaranteed.
+The normal 64-bit profile prefers the NNAPI execution provider and uses up to
+four inference threads with 60-second app-level windows. If the NNAPI session
+cannot be created, the native runtime retries with CPU. ARMv7 remains CPU-only,
+with at most two threads and 20-second windows. Devices with 2 GiB of physical
+RAM or less, and devices reported by Android as low-RAM, use a restricted
+profile with one inference thread and 20-second windows. Other devices use the
+same restricted settings only when Android reports critical memory pressure.
+A reduction in currently available RAM alone does not disable NNAPI on a
+64-bit device. Actual speed still depends on the chipset, thermal state, runtime
+and model execution provider; no fixed processing time is guaranteed.
 
 The UVR project README identifies Anjok07 and aufr33 as its core developers
 and asks third-party applications using its models to credit UVR and its
@@ -71,9 +77,3 @@ moderate RAM pressure or to one when Android reports critical memory pressure.
 
 The Sherpa-ONNX runtime is distributed under Apache-2.0. Model weights remain
 a separate asset with their own provenance and applicable terms.
-
-
-AI separation is available only on devices with at least 3 GiB of total physical RAM
-and that Android does not classify as low-RAM. On devices below this threshold or
-marked as low-RAM, the AI entry is hidden and the processing entry point rejects
-requests. The lightweight live center-channel suppression remains available.

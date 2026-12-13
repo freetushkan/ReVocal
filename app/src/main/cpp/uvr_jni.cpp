@@ -119,7 +119,8 @@ Java_com_freetushkan_revocal_audio_UvrNative_nativeCreate(
     jobject /* thiz */,
     jstring modelPathValue,
     jstring nativeLibraryDirValue,
-    jint numThreads) {
+    jint numThreads,
+    jboolean preferNnapi) {
     if (modelPathValue == nullptr || nativeLibraryDirValue == nullptr) {
         ThrowIllegalState(env, "The AI model path or native library directory is missing.");
         return 0;
@@ -179,22 +180,33 @@ Java_com_freetushkan_revocal_audio_UvrNative_nativeCreate(
     config.model.uvr.model = modelPath.c_str();
     config.model.numThreads = std::max(1, static_cast<int>(numThreads));
     config.model.debug = 0;
-    // The pinned Android ONNX Runtime build includes NNAPI. Prefer it so
-    // compatible operators can use the device accelerator instead of CPU-only inference.
-    config.model.provider = "nnapi";
-
-    engine->handle = create(&config);
-    if (engine->handle == nullptr) {
-        LOGE("Could not initialize UVR with NNAPI; retrying with the CPU provider.");
-        config.model.provider = "cpu";
+    // NNAPI is used only in 64-bit processes. Some 32-bit vendor NNAPI
+    // drivers are unstable with the UVR graph; successful session creation does
+    // not guarantee that the first inference will be safe.
+    if (preferNnapi == JNI_TRUE) {
+        config.model.provider = "nnapi";
+        LOGI("Initializing UVR with NNAPI (%d intra-op threads).", config.model.numThreads);
         engine->handle = create(&config);
-        if (engine->handle != nullptr) {
-            LOGI("UVR initialized with CPU execution provider (%d intra-op threads).",
+        if (engine->handle == nullptr) {
+            LOGE("Could not initialize UVR with NNAPI; retrying with the CPU provider.");
+            config.model.provider = "cpu";
+            engine->handle = create(&config);
+            if (engine->handle != nullptr) {
+                LOGI("UVR initialized with CPU execution provider (%d intra-op threads).",
+                    config.model.numThreads);
+            }
+        } else {
+            LOGI("UVR initialized with NNAPI execution provider (%d intra-op threads).",
                 config.model.numThreads);
         }
     } else {
-        LOGI("UVR initialized with NNAPI execution provider (%d intra-op threads).",
+        config.model.provider = "cpu";
+        LOGI("Initializing UVR with CPU execution provider for 32-bit process (%d intra-op threads).",
             config.model.numThreads);
+        engine->handle = create(&config);
+        if (engine->handle != nullptr) {
+            LOGI("UVR initialized with CPU execution provider for 32-bit process.");
+        }
     }
     if (engine->handle == nullptr) {
         ThrowIllegalState(env, "Could not initialize the UVR vocal-separation model with NNAPI or CPU.");

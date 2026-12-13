@@ -1,6 +1,7 @@
 package com.freetushkan.revocal.audio
 
 import android.os.Build
+import android.os.Process
 import com.freetushkan.revocal.util.AppLogger
 
 /** Progress callback from an internal UVR window; true requests cancellation. */
@@ -53,10 +54,11 @@ object UvrNative {
             )
         }
         ensureLoaded()
+        val preferNnapi = Process.is64Bit()
         AppLogger.aiAttempt(
-            "UvrNative.nativeCreate ENTER: threads=$numThreads provider=NNAPI (CPU fallback)",
+            "UvrNative.nativeCreate ENTER: threads=$numThreads preferNnapi=$preferNnapi",
         )
-        val result = nativeCreate(modelPath, nativeLibraryDir, numThreads)
+        val result = nativeCreate(modelPath, nativeLibraryDir, numThreads, preferNnapi)
         AppLogger.aiAttempt("UvrNative.nativeCreate RETURN: handleValid=${result != 0L}")
         return result
     }
@@ -69,9 +71,17 @@ object UvrNative {
         onProgress: (Float) -> Boolean,
     ): NativeSeparationResult {
         ensureLoaded()
-        val progressListener = NativeProgressListener(onProgress)
+
+        // Keep the JNI progress callback on 64-bit Android. ARMv7 reports progress
+        // between app-level windows to avoid callbacks from its native worker.
+        val progressListener = if (Process.is64Bit()) {
+            NativeProgressListener(onProgress)
+        } else {
+            null
+        }
         AppLogger.aiAttempt(
-            "UvrNative.nativeProcess ENTER: samples=${left.size} sampleRate=$sampleRate callbackEnabled=true",
+            "UvrNative.nativeProcess ENTER: samples=${left.size} sampleRate=$sampleRate " +
+                "callbackEnabled=${progressListener != null}",
         )
         val result = nativeProcess(
             handle,
@@ -94,6 +104,7 @@ object UvrNative {
         modelPath: String,
         nativeLibraryDir: String,
         numThreads: Int,
+        preferNnapi: Boolean,
     ): Long
 
     private external fun nativeProcess(
@@ -101,8 +112,9 @@ object UvrNative {
         sampleRate: Int,
         left: FloatArray,
         right: FloatArray,
-        progressListener: NativeProgressListener,
+        progressListener: NativeProgressListener?,
     ): NativeSeparationResult
 
     private external fun nativeDestroy(handle: Long)
+
 }

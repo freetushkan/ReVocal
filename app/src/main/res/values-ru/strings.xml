@@ -62,7 +62,7 @@
     <string name="advanced_settings">Расширенные настройки</string>
     <string name="hide_advanced_settings">Скрыть настройки</string>
     <string name="live_vocal_reduction">Быстрое подавление вокала</string>
-    <string name="fast_stereo_cancellation_note">Гашение стерео-центра в режиме реального времени; AI-анализ разделяет музыку и вокал намного медленне, но даёт более чистый результат.</string>
+    <string name="fast_stereo_cancellation_note">Подавляет центральную составляющую преимущественно в диапазоне 120 Гц–7 кГц. Бас, верхние частоты и боковые стереоинструменты по возможности сохраняются; центральные инструменты тоже могут ослабляться.</string>
     <string name="ai_stem_levels">Уровни AI-дорожек</string>
     <string name="music">Музыка</string>
     <string name="vocals">Вокал</string>
