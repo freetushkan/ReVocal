@@ -65,6 +65,7 @@ import com.freetushkan.revocal.data.AppThemeMode
 import com.freetushkan.revocal.updates.DownloadProgress
 import com.freetushkan.revocal.updates.ReleaseUpdate
 import com.freetushkan.revocal.util.AppLogger
+import com.freetushkan.revocal.util.ProcessExitDiagnostics
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -100,6 +101,7 @@ fun SettingsScreen(
     // Keep the Settings destination on top for both toolbar and Android edge-swipe Back.
     BackHandler(onBack = onBack)
     var showDiagnosticsDialog by remember { mutableStateOf(false) }
+    var showClearLogsConfirmation by remember { mutableStateOf(false) }
     var diagnosticsText by remember { mutableStateOf("") }
 
     val exportLogLauncher = rememberLauncherForActivityResult(
@@ -423,12 +425,21 @@ fun SettingsScreen(
                                 appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL}")
                                 appendLine("Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
                                 appendLine()
+                                appendLine("Previous process exits:")
+                                appendLine(ProcessExitDiagnostics.read(context))
+                                appendLine()
+                                appendLine("Application logs:")
                                 appendLine(AppLogger.readLogs())
                             }
                             showDiagnosticsDialog = true
                         },
                     ) {
                         Text(context.getString(R.string.show_diagnostics))
+                    }
+                    TextButton(
+                        onClick = { showClearLogsConfirmation = true },
+                    ) {
+                        Text(context.getString(R.string.clear_all_logs))
                     }
                 }
             }
@@ -461,6 +472,36 @@ fun SettingsScreen(
             }
             Spacer(Modifier.height(18.dp))
         }
+    }
+
+    if (showClearLogsConfirmation) {
+        AlertDialog(
+            onDismissRequest = { showClearLogsConfirmation = false },
+            title = { Text(context.getString(R.string.clear_logs_title)) },
+            text = { Text(context.getString(R.string.clear_logs_confirmation)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearLogsConfirmation = false
+                        diagnosticsText = ""
+                        val cleared = AppLogger.clearLogs(context)
+                        onShowNotice(
+                            context.getString(
+                                if (cleared) R.string.logs_cleared else R.string.logs_clear_failed,
+                            ),
+                            !cleared,
+                        )
+                    },
+                ) {
+                    Text(context.getString(R.string.clear_all_logs))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearLogsConfirmation = false }) {
+                    Text(context.getString(R.string.cancel))
+                }
+            },
+        )
     }
 
     if (showDiagnosticsDialog) {

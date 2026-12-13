@@ -153,6 +153,11 @@
     <string name="export_log">Export log</string>
     <string name="log_exported">Log exported</string>
     <string name="log_export_failed">Could not export the diagnostic log.</string>
+    <string name="clear_all_logs">Clear all logs</string>
+    <string name="clear_logs_title">Clear all logs?</string>
+    <string name="clear_logs_confirmation">This permanently deletes the current log, saved session logs, and AI diagnostic traces. Audio files and generated results will not be affected.</string>
+    <string name="logs_cleared">All diagnostic logs have been deleted.</string>
+    <string name="logs_clear_failed">Some diagnostic logs could not be deleted. Try again.</string>
     <string name="external_import">Import from other apps</string>
     <string name="accept_shared_audio_files">Receive audio files</string>
     <string name="accept_shared_audio_files_hint">Show ReVocal in apps that share audio files</string>

@@ -153,6 +153,38 @@ object AppLogger {
         current.delete()
     }
 
+
+    /**
+     * Deletes the current session log, rotated logs, and all persisted AI-attempt traces.
+     * Drain the writer queue first so older queued records cannot re-create deleted files.
+     */
+    fun clearLogs(context: Context): Boolean {
+        val flushed = runCatching {
+            writer.submit {}.get(3, TimeUnit.SECONDS)
+        }.isSuccess
+        if (!flushed) return false
+
+        val directory = File(context.applicationContext.filesDir, "logs")
+        return synchronized(lock) {
+            activeAiAttemptFile = null
+            var success = true
+            if (directory.isDirectory) {
+                directory.walkTopDown()
+                    .filter { file ->
+                        file.isFile && (
+                            file.name == LOG_FILE_NAME ||
+                                file.name.startsWith("$LOG_FILE_NAME.") ||
+                                file.name.endsWith(".log")
+                            )
+                    }
+                    .forEach { file ->
+                        if (!file.delete() && file.exists()) success = false
+                    }
+            }
+            success
+        }
+    }
+
     fun readLogs(): String {
         val target = logFile ?: return "Logger has not been initialized."
         // Flush queued ordinary records first. If this times out, still read every

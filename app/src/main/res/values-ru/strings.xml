@@ -153,6 +153,11 @@
     <string name="export_log">Выгрузить лог</string>
     <string name="log_exported">Лог сохранён</string>
     <string name="log_export_failed">Не удалось выгрузить диагностический лог.</string>
+    <string name="clear_all_logs">Очистить все логи</string>
+    <string name="clear_logs_title">Очистить все логи?</string>
+    <string name="clear_logs_confirmation">Будут безвозвратно удалены текущий лог, сохранённые логи сеансов и трассировки ИИ. Аудиофайлы и результаты обработки не затрагиваются.</string>
+    <string name="logs_cleared">Все диагностические логи удалены.</string>
+    <string name="logs_clear_failed">Не удалось удалить некоторые логи. Попробуйте ещё раз.</string>
     <string name="external_import">Импорт из других приложений</string>
     <string name="accept_shared_audio_files">Принимать аудиофайлы</string>
     <string name="accept_shared_audio_files_hint">Показывать ReVocal в меню отправки аудиофайлов</string>
