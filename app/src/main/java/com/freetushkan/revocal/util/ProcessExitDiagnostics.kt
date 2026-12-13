@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.app.ApplicationExitInfo
 import android.content.Context
 import android.os.Build
+import androidx.annotation.RequiresApi
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.text.SimpleDateFormat
@@ -32,7 +33,7 @@ internal object ProcessExitDiagnostics {
         }
     }
 
-    @Suppress("NewApi")
+    @RequiresApi(Build.VERSION_CODES.R)
     private fun readApi30(context: Context): String {
         val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
             ?: return "Unavailable: ActivityManager service was not found."
