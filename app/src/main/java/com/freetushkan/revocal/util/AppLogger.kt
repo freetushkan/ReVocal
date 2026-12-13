@@ -92,7 +92,7 @@ object AppLogger {
             target.parentFile?.mkdirs()
             val timestamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
                 .format(Date())
-            val bytes = "$timestamp AI: $message\\n".toByteArray(Charsets.UTF_8)
+            val bytes = "$timestamp AI: $message\n".toByteArray(Charsets.UTF_8)
             FileOutputStream(target, true).use { output ->
                 output.write(bytes)
                 output.fd.sync()
