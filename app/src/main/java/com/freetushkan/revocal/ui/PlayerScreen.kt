@@ -15,6 +15,8 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -42,10 +44,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Forward5
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay5
@@ -55,6 +60,7 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -63,7 +69,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.RangeSlider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
@@ -99,7 +104,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.util.UnstableApi
 import com.freetushkan.revocal.audio.AiProcessingQueue
+import com.freetushkan.revocal.audio.AiQueueTask
 import com.freetushkan.revocal.audio.AiQueueStatus
+import com.freetushkan.revocal.audio.AiProcessedSegment
 import com.freetushkan.revocal.audio.AiProcessingStats
 import com.freetushkan.revocal.audio.AiSeparationPreview
 import com.freetushkan.revocal.audio.AiSeparationSettings
@@ -123,7 +130,11 @@ import kotlin.math.roundToInt
  * offline UVR neural source separation. The original source is never modified.
  */
 @UnstableApi
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@OptIn(
+    ExperimentalMaterial3Api::class,
+    ExperimentalFoundationApi::class,
+    ExperimentalLayoutApi::class,
+)
 @Composable
 fun PlayerScreen(
     language: AppLanguage,
@@ -137,6 +148,18 @@ fun PlayerScreen(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
+    val aiAvailableOnDevice = remember(context) {
+        AiVocalRemover.isAvailableOnDevice(context)
+    }
+    val initialAiSettings = remember(context) {
+        AiVocalRemover.settingsForDevice(context, AiVocalRemover.loadLastSettings(context))
+    }
+    val maxConfigurableAiThreads = remember(context) {
+        minOf(
+            Runtime.getRuntime().availableProcessors().coerceAtLeast(1),
+            AiVocalRemover.MAX_MANUAL_THREAD_COUNT,
+        )
+    }
     val view = LocalView.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
@@ -157,36 +180,51 @@ fun PlayerScreen(
     var loopEndMs by remember { mutableIntStateOf(0) }
     var pitchHalves by remember { mutableIntStateOf(0) }
     var isSeeking by remember { mutableStateOf(false) }
-    var selectedMode by remember { mutableStateOf(if (openAiTab) PlaybackMode.AI else PlaybackMode.LIVE) }
+    var selectedMode by remember {
+        mutableStateOf(if (openAiTab && aiAvailableOnDevice) PlaybackMode.AI else PlaybackMode.LIVE)
+    }
     var reductionIntensity by remember { mutableFloatStateOf(1f) }
     var aiProcessing by remember { mutableStateOf(false) }
     var aiCancelRequested by remember { mutableStateOf(false) }
-    var aiPreviewMusicFile by remember { mutableStateOf<File?>(null) }
-    var aiPreviewVocalsFile by remember { mutableStateOf<File?>(null) }
+    var aiPreviewMusicFiles by remember { mutableStateOf<List<File>>(emptyList()) }
+    var aiPreviewVocalsFiles by remember { mutableStateOf<List<File>>(emptyList()) }
+    var aiOpenedMusicPaths by remember { mutableStateOf<List<String>>(emptyList()) }
+    var aiOpenedVocalsPaths by remember { mutableStateOf<List<String>>(emptyList()) }
     var aiPreviewDurationMs by remember { mutableIntStateOf(0) }
     var aiPreviewActive by remember { mutableStateOf(false) }
     var aiPreviewWantsPlayback by remember { mutableStateOf(false) }
     var aiPreviewStartPositionMs by remember { mutableIntStateOf(0) }
     var aiOutputSettingsKey by remember { mutableStateOf<String?>(null) }
     var aiOutputProfileId by remember { mutableStateOf<String?>(null) }
+    var aiOutputSegments by remember { mutableStateOf<List<AiProcessedSegment>>(emptyList()) }
+    var aiAppendTargetProfileId by remember { mutableStateOf<String?>(null) }
+    var aiAppendBaseSegments by remember { mutableStateOf<List<AiProcessedSegment>>(emptyList()) }
+    var aiAppendRequested by remember { mutableStateOf(false) }
     var aiOutputStartMs by remember { mutableIntStateOf(0) }
     var aiOutputEndMs by remember { mutableIntStateOf(0) }
     var aiOutputSettings by remember { mutableStateOf<AiSeparationSettings?>(null) }
     var aiProcessingSettings by remember { mutableStateOf<AiSeparationSettings?>(null) }
     var aiProfileSelectedDuringProcessing by remember { mutableStateOf(false) }
-    var restoreSavedAiProfileOnEntry by remember { mutableStateOf(openAiTab) }
+    var restoreSavedAiProfileOnEntry by remember {
+        mutableStateOf(openAiTab && aiAvailableOnDevice)
+    }
     var aiResultsExpanded by remember { mutableStateOf(true) }
+    var showHelpMenu by remember { mutableStateOf(false) }
     var showRenameResultDialog by remember { mutableStateOf(false) }
     var resultRenameText by remember { mutableStateOf("") }
     var aiAdvancedSettingsExpanded by remember { mutableStateOf(false) }
     var aiSessionProcessingStats by remember { mutableStateOf<AiProcessingStats?>(null) }
-    var aiOverlapSeconds by remember {
-        mutableFloatStateOf(AiVocalRemover.DEFAULT_OVERLAP_SECONDS)
+    var aiOverlapSeconds by remember(context) {
+        mutableFloatStateOf(initialAiSettings.overlapSeconds)
     }
-    var aiWindowSeconds by remember {
-        mutableIntStateOf(AiVocalRemover.DEFAULT_WINDOW_SECONDS)
+    var aiWindowSeconds by remember(context) {
+        mutableIntStateOf(initialAiSettings.windowSeconds)
     }
-    var aiCachedVariants by remember { mutableStateOf<List<AiSeparationVariant>>(emptyList()) }
+    var aiConfiguredThreadCount by remember(context) {
+        mutableIntStateOf(initialAiSettings.threads.coerceAtMost(maxConfigurableAiThreads))
+    }
+    var aiCachedVariants by remember(uri) { mutableStateOf<List<AiSeparationVariant>>(emptyList()) }
+    var aiResultsLoaded by remember(uri) { mutableStateOf(false) }
     var aiProgress by remember { mutableFloatStateOf(0f) }
     var aiEtaSeconds by remember { mutableLongStateOf(-1L) }
     var aiThreadCount by remember { mutableIntStateOf(0) }
@@ -203,6 +241,7 @@ fun PlayerScreen(
     var aiWaitingForNetwork by remember { mutableStateOf(false) }
     var showAiDownloadConfirmation by remember { mutableStateOf(false) }
     var showDeleteAiConfirmation by remember { mutableStateOf(false) }
+    var pendingProcessedSegmentDeletion by remember { mutableStateOf<Pair<String, AiProcessedSegment>?>(null) }
     var aiOutputFile by remember { mutableStateOf<File?>(null) }
     var aiVocalOutputFile by remember { mutableStateOf<File?>(null) }
     var musicIntensity by remember { mutableFloatStateOf(1f) }
@@ -245,19 +284,53 @@ fun PlayerScreen(
                 AiSeparationSettings(
                     overlapSeconds = aiOverlapSeconds,
                     windowSeconds = aiWindowSeconds,
+                    threads = aiConfiguredThreadCount,
                 ),
             ),
         )
 
-    LaunchedEffect(aiWindowSeconds) {
-        val effectiveWindow = AiVocalRemover.settingsForDevice(
+    fun hasUnprocessedAudio(
+        startMs: Int,
+        endMs: Int,
+        segments: List<AiProcessedSegment>,
+    ): Boolean {
+        if (endMs <= startMs) return false
+        var cursor = startMs
+        for (segment in segments.sortedBy { it.rangeStartMs }) {
+            if (segment.rangeEndMs <= cursor || segment.rangeStartMs >= endMs) continue
+            if (segment.rangeStartMs > cursor) return true
+            cursor = maxOf(cursor, segment.rangeEndMs)
+            if (cursor >= endMs) return false
+        }
+        return cursor < endMs
+    }
+
+    LaunchedEffect(aiWindowSeconds, aiConfiguredThreadCount) {
+        val effectiveSettings = AiVocalRemover.settingsForDevice(
             context,
             AiSeparationSettings(
                 overlapSeconds = aiOverlapSeconds,
                 windowSeconds = aiWindowSeconds,
+                threads = aiConfiguredThreadCount,
             ),
-        ).windowSeconds
-        if (effectiveWindow != aiWindowSeconds) aiWindowSeconds = effectiveWindow
+        )
+        if (effectiveSettings.windowSeconds != aiWindowSeconds) {
+            aiWindowSeconds = effectiveSettings.windowSeconds
+        }
+        if (effectiveSettings.threads != aiConfiguredThreadCount) {
+            aiConfiguredThreadCount = effectiveSettings.threads
+        }
+    }
+
+    LaunchedEffect(aiOverlapSeconds, aiWindowSeconds, aiConfiguredThreadCount) {
+        AiVocalRemover.saveLastSettings(
+            context,
+            AiSeparationSettings(
+                overlapSeconds = aiOverlapSeconds,
+                windowSeconds = aiWindowSeconds,
+                threads = aiConfiguredThreadCount,
+            ),
+        )
     }
 
     fun resetAiEstimate() {
@@ -322,25 +395,20 @@ fun PlayerScreen(
     suspend fun createCurrentExportFile(outputDirectory: File): File {
         outputDirectory.mkdirs()
         if (selectedMode == PlaybackMode.AI) {
-            val musicFile = aiOutputFile?.takeIf { it.isFile }
-                ?: throw IllegalStateException("Run AI separation before exporting the mixed track.")
-            val vocalsFile = aiVocalOutputFile?.takeIf { it.isFile }
-                ?: throw IllegalStateException("The saved AI vocal stem is unavailable.")
-            val exportStart = maxOf(loopStartMs, aiOutputStartMs)
-            val exportEnd = minOf(loopEndMs, aiOutputEndMs)
-            if (exportEnd <= exportStart) {
+            if (durationMs <= 0 || loopEndMs <= loopStartMs) {
                 throw IllegalStateException(context.getString(R.string.export_range_outside_result))
             }
-            return AudioExporter.exportAiMixToFile(
+            return AudioExporter.exportCompositeAiMixToFile(
                 context = context,
-                musicUri = Uri.fromFile(musicFile),
-                vocalsUri = Uri.fromFile(vocalsFile),
+                sourceUri = Uri.parse(uri),
+                sourceDurationMs = durationMs,
+                processedSegments = aiOutputSegments,
                 musicGain = musicIntensity,
                 vocalsGain = vocalsIntensity,
                 pitchHalves = pitchHalves,
                 outputDirectory = outputDirectory,
-                clipStartMs = exportStart - aiOutputStartMs,
-                clipEndMs = exportEnd - aiOutputStartMs,
+                clipStartMs = loopStartMs,
+                clipEndMs = loopEndMs,
             )
         }
 
@@ -494,14 +562,6 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(selectedMode, aiOutputFile, aiVocalOutputFile) {
-        val hasAiAudio = aiOutputFile?.isFile == true && aiVocalOutputFile?.isFile == true
-        if (selectedMode == PlaybackMode.AI && !hasAiAudio) {
-            controller.pause()
-            isPlaying = false
-        }
-    }
-
     LaunchedEffect(Unit) {
         var lastUiRefreshMs = 0L
         while (true) {
@@ -584,78 +644,195 @@ fun PlayerScreen(
         }
     }
 
-    fun openAiStems(
-        musicFile: File,
-        vocalsFile: File,
-        segmentStartMs: Int,
-        segmentEndMs: Int,
+    fun openAiComposite(
+        segments: List<AiProcessedSegment>,
         startPositionMs: Int,
         resumePlayback: Boolean,
     ) {
-        if (!musicFile.isFile || !vocalsFile.isFile) {
-            val error = IllegalStateException("One or both separated audio files are missing.")
-            AppLogger.e("Player", "Could not open separated audio tracks", error)
-            if (selectedMode == PlaybackMode.AI) {
-                aiOutputFile = null
-                aiVocalOutputFile = null
-                controller.pause()
-                isPlaying = false
+        val validSegments = AiVocalRemover.normalizeProcessedSegments(segments, durationMs)
+        if (validSegments != segments.sortedBy { it.rangeStartMs }) {
+            AppLogger.w(
+                "AI",
+                "Normalized AI intervals for source track: input=${segments.size} " +
+                    "usable=${validSegments.size} sourceDurationMs=$durationMs",
+            )
+        }
+        aiOutputSegments = validSegments
+        aiOutputFile = validSegments.firstOrNull()?.files?.music
+        aiVocalOutputFile = validSegments.firstOrNull()?.files?.vocals
+        aiOpenedMusicPaths = validSegments.map { it.files.music.absolutePath }
+        aiOpenedVocalsPaths = validSegments.map { it.files.vocals.absolutePath }
+        controller.setVocalReduction(0f)
+        if (validSegments.isEmpty()) {
+            controller.open(
+                uri = uri,
+                startPositionMs = startPositionMs,
+                playWhenReady = resumePlayback,
+            ) {
+                syncPlaybackTimeline()
             }
-            onShowNotice(context.getString(R.string.playback_stems_failed), true)
             return
         }
         controller.setStemVolumes(musicIntensity, vocalsIntensity)
-        controller.openStems(
+        controller.openComposite(
             timelineUri = uri,
-            musicUri = Uri.fromFile(musicFile).toString(),
-            vocalsUri = Uri.fromFile(vocalsFile).toString(),
-            segmentStartMs = segmentStartMs,
-            segmentEndMs = segmentEndMs,
+            sourceDurationMs = durationMs,
+            segments = validSegments,
             startPositionMs = startPositionMs,
             playWhenReady = resumePlayback,
             onError = { error ->
-                AppLogger.e("Player", "Could not open separated audio tracks", error)
-                if (selectedMode == PlaybackMode.AI) {
-                    aiOutputFile = null
-                    aiVocalOutputFile = null
-                    controller.pause()
-                    isPlaying = false
-                }
+                AppLogger.e("Player", "Could not open the composite AI timeline", error)
+                aiOutputSegments = emptyList()
+                aiOutputFile = null
+                aiVocalOutputFile = null
+                aiOpenedMusicPaths = emptyList()
+                aiOpenedVocalsPaths = emptyList()
                 onShowNotice(context.getString(R.string.playback_stems_failed), true)
+                controller.setVocalReduction(0f)
+                controller.open(uri, startPositionMs, resumePlayback) {
+                    syncPlaybackTimeline()
+                }
             },
         ) {
             syncPlaybackTimeline()
         }
     }
 
+    fun buildAiPreviewSegments(task: AiQueueTask): List<AiProcessedSegment> {
+        val pairCount = minOf(task.previewMusicPaths.size, task.previewVocalsPaths.size)
+        if (pairCount == 0) return emptyList()
+        val settings = AiSeparationSettings(task.overlapSeconds, task.windowSeconds, task.threads)
+        val musicDurations = task.previewMusicDurationsUs
+        val vocalsDurations = task.previewVocalsDurationsUs
+        if ((musicDurations.size != pairCount || vocalsDurations.size != pairCount) && pairCount > 1) {
+            AppLogger.w("AI", "Preview segment durations are incomplete; waiting for the next preview update.")
+            return emptyList()
+        }
+        var cursorMs = task.previewStartMs
+        val result = mutableListOf<AiProcessedSegment>()
+        for (index in 0 until pairCount) {
+            val musicFile = File(task.previewMusicPaths[index])
+            val vocalsFile = File(task.previewVocalsPaths[index])
+            if (!musicFile.isFile || !vocalsFile.isFile) break
+            val durationUs = if (musicDurations.size == pairCount && vocalsDurations.size == pairCount) {
+                minOf(musicDurations[index], vocalsDurations[index])
+            } else {
+                task.previewDurationMs.toLong() * 1_000L
+            }
+            val pieceDurationMs = (durationUs / 1_000L).coerceAtLeast(1L)
+                .coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            val endMs = minOf(task.clipEndMs, cursorMs + pieceDurationMs)
+            if (endMs <= cursorMs) break
+            result += AiProcessedSegment(
+                id = "preview-${task.id}-$index",
+                files = com.freetushkan.revocal.audio.AiSeparationFiles(musicFile, vocalsFile),
+                sourceStartMs = cursorMs,
+                sourceEndMs = endMs,
+                rangeStartMs = cursorMs,
+                rangeEndMs = endMs,
+                settings = settings,
+            )
+            cursorMs = endMs
+            if (cursorMs >= task.clipEndMs) break
+        }
+        return result
+    }
+
+    fun openAiStems(
+        musicFiles: List<File>,
+        vocalsFiles: List<File>,
+        segmentStartMs: Int,
+        segmentEndMs: Int,
+        startPositionMs: Int,
+        resumePlayback: Boolean,
+        musicSegmentDurationsUs: List<Long> = emptyList(),
+        vocalsSegmentDurationsUs: List<Long> = emptyList(),
+    ) {
+        if (musicFiles.isEmpty() || musicFiles.size != vocalsFiles.size) {
+            openAiComposite(emptyList(), startPositionMs, resumePlayback)
+            return
+        }
+        val count = musicFiles.size
+        val settings = currentAiSettings()
+        var cursorMs = segmentStartMs
+        val segments = mutableListOf<AiProcessedSegment>()
+        for (index in musicFiles.indices) {
+            val musicFile = musicFiles[index]
+            val vocalsFile = vocalsFiles[index]
+            if (!musicFile.isFile || !vocalsFile.isFile) break
+            val durationUs = if (musicSegmentDurationsUs.size == count &&
+                vocalsSegmentDurationsUs.size == count
+            ) {
+                minOf(musicSegmentDurationsUs[index], vocalsSegmentDurationsUs[index])
+            } else {
+                (segmentEndMs - segmentStartMs).toLong() * 1_000L
+            }
+            val durationMs = (durationUs / 1_000L).coerceAtLeast(1L)
+                .coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            val endMs = if (count == 1) segmentEndMs else minOf(segmentEndMs, cursorMs + durationMs)
+            if (endMs <= cursorMs) break
+            segments += AiProcessedSegment(
+                id = "preview-open-${index}-${musicFile.name}",
+                files = com.freetushkan.revocal.audio.AiSeparationFiles(musicFile, vocalsFile),
+                sourceStartMs = cursorMs,
+                sourceEndMs = endMs,
+                rangeStartMs = cursorMs,
+                rangeEndMs = endMs,
+                settings = settings,
+            )
+            cursorMs = endMs
+            if (cursorMs >= segmentEndMs) break
+        }
+        openAiComposite(segments, startPositionMs, resumePlayback)
+    }
+
     fun stopAiPlaybackAfterFailure() {
         if (selectedMode == PlaybackMode.AI) {
             controller.release()
             isPlaying = false
-            durationMs = 0
-            positionMs = 0
-            loopStartMs = 0
-            loopEndMs = 0
+            positionMs = controller.positionMs
             isSeeking = false
         }
     }
 
-    LaunchedEffect(activeQueueTask?.id) {
+    LaunchedEffect(activeQueueTask?.id, aiAvailableOnDevice) {
         val task = activeQueueTask ?: return@LaunchedEffect
+        if (!aiAvailableOnDevice) {
+            AppLogger.w("AI", "Canceled queued AI task because this device is below the RAM requirement.")
+            AiProcessingQueue.cancel(context, task.id)
+            selectedMode = PlaybackMode.LIVE
+            return@LaunchedEffect
+        }
         if (aiQueueTaskId != task.id) {
             aiQueueTaskId = task.id
             aiProcessing = true
             restoreSavedAiProfileOnEntry = false
             selectedMode = PlaybackMode.AI
-            val taskSettings = AiSeparationSettings(task.overlapSeconds, task.windowSeconds)
+            val taskSettings = AiSeparationSettings(task.overlapSeconds, task.windowSeconds, task.threads)
             aiProcessingSettings = taskSettings
-            aiOutputSettings = taskSettings
-            aiOutputSettingsKey = task.settingsKey
-            aiOutputProfileId = task.id
-            aiOutputStartMs = task.clipStartMs
-            aiOutputEndMs = task.clipEndMs
+            if (task.combineWithProfileId != null) {
+                aiAppendTargetProfileId = task.combineWithProfileId
+                if (aiAppendBaseSegments.isEmpty()) {
+                    aiAppendBaseSegments = aiCachedVariants.firstOrNull {
+                        it.id == task.combineWithProfileId
+                    }?.processedSegments.orEmpty()
+                }
+                aiOutputProfileId = task.combineWithProfileId
+            } else {
+                aiOutputSettings = taskSettings
+                aiOutputSettingsKey = task.settingsKey
+                aiOutputProfileId = task.id
+                aiOutputFile = null
+                aiVocalOutputFile = null
+                aiOutputSegments = emptyList()
+                aiAppendTargetProfileId = null
+                aiAppendBaseSegments = emptyList()
+                aiOutputStartMs = task.clipStartMs
+                aiOutputEndMs = task.clipEndMs
+            }
             aiOverlapSeconds = task.overlapSeconds
             aiWindowSeconds = task.windowSeconds
+            aiConfiguredThreadCount = task.threads
             loopStartMs = task.clipStartMs
             loopEndMs = task.clipEndMs
             if (durationMs > 0) controller.setPlaybackLoopRange(loopStartMs, loopEndMs)
@@ -684,57 +861,47 @@ fun PlayerScreen(
                 updateAiProgressEstimate(aiProgress)
             }
 
-            val musicPreview = task.previewMusicPath?.let(::File)?.takeIf { it.isFile }
-            val vocalsPreview = task.previewVocalsPath?.let(::File)?.takeIf { it.isFile }
-            aiPreviewMusicFile = musicPreview
-            aiPreviewVocalsFile = vocalsPreview
-            aiPreviewDurationMs = task.previewDurationMs
-            aiPreviewStartPositionMs = task.previewStartMs
-            if (musicPreview != null && vocalsPreview != null) {
-                val previewEndMs = minOf(
-                    task.clipEndMs,
-                    task.clipStartMs + task.previewDurationMs,
-                )
-                if (selectedMode == PlaybackMode.AI && aiPreviewActive) {
-                    val filesChanged =
-                        aiOutputFile?.absolutePath != musicPreview.absolutePath ||
-                            aiVocalOutputFile?.absolutePath != vocalsPreview.absolutePath
-                    aiOutputFile = musicPreview
-                    aiVocalOutputFile = vocalsPreview
-                    aiOutputSettings = AiSeparationSettings(task.overlapSeconds, task.windowSeconds)
-                    aiOutputSettingsKey = task.settingsKey
-                    aiOutputProfileId = task.id
-                    aiOutputStartMs = task.clipStartMs
-                    val rangeChanged = aiOutputEndMs != previewEndMs
-                    aiOutputEndMs = previewEndMs
-                    controller.setVocalReduction(0f)
-                    if (filesChanged) {
-                        val current = controller.positionMs
-                        val previewPosition = current.takeIf {
-                            it >= task.clipStartMs && it < previewEndMs
-                        } ?: task.clipStartMs
-                        openAiStems(
-                            musicFile = musicPreview,
-                            vocalsFile = vocalsPreview,
-                            segmentStartMs = task.clipStartMs,
-                            segmentEndMs = previewEndMs,
-                            startPositionMs = previewPosition,
-                            resumePlayback = aiPreviewWantsPlayback,
-                        )
-                    } else if (rangeChanged) {
-                        controller.updateStemRange(task.clipStartMs, previewEndMs)
-                    }
+            val previewSegments = buildAiPreviewSegments(task)
+            aiPreviewMusicFiles = previewSegments.map { it.files.music }
+            aiPreviewVocalsFiles = previewSegments.map { it.files.vocals }
+            aiPreviewDurationMs = previewSegments.sumOf {
+                (it.rangeEndMs - it.rangeStartMs).coerceAtLeast(0)
+            }
+            aiPreviewStartPositionMs = task.clipStartMs
+
+            if (selectedMode == PlaybackMode.AI && aiPreviewActive && previewSegments.isNotEmpty()) {
+                val combinedSegments = if (task.combineWithProfileId != null) {
+                    AiVocalRemover.overlayProcessedSegments(aiAppendBaseSegments, previewSegments)
                 } else {
-                    aiOutputStartMs = task.clipStartMs
-                    aiOutputEndMs = previewEndMs
+                    previewSegments
                 }
-            } else {
-                aiOutputStartMs = task.clipStartMs
-                aiOutputEndMs = task.clipEndMs
+                if (combinedSegments != aiOutputSegments) {
+                    val current = controller.positionMs
+                    val previewPosition = current.takeIf {
+                        it in 0 until durationMs
+                    } ?: task.clipStartMs
+                    if (task.combineWithProfileId == null) {
+                        aiOutputSettings = AiSeparationSettings(
+                            task.overlapSeconds,
+                            task.windowSeconds,
+                            task.threads,
+                        )
+                        aiOutputSettingsKey = task.settingsKey
+                        aiOutputProfileId = task.id
+                    }
+                    aiOutputStartMs = combinedSegments.minOf { it.rangeStartMs }
+                    aiOutputEndMs = combinedSegments.maxOf { it.rangeEndMs }
+                    openAiComposite(
+                        segments = combinedSegments,
+                        startPositionMs = previewPosition,
+                        resumePlayback = aiPreviewWantsPlayback,
+                    )
+                }
             }
         } else if (aiQueueTaskId != null && aiProcessing) {
             val wasCancelled = aiCancelRequested
             val finishedTaskId = aiQueueTaskId
+            val appendProfileId = aiAppendTargetProfileId
             val shouldResume = aiPreviewWantsPlayback && visible
             aiProcessing = false
             aiQueueTaskId = null
@@ -745,12 +912,23 @@ fun PlayerScreen(
             aiPreviewActive = false
 
             if (wasCancelled) {
-                controller.pause()
-                aiOutputFile = null
-                aiVocalOutputFile = null
-                aiOutputSettingsKey = null
-                aiOutputSettings = null
-                aiOutputProfileId = null
+                val fallbackSegments = if (appendProfileId != null) {
+                    aiAppendBaseSegments
+                } else {
+                    emptyList()
+                }
+                aiOutputProfileId = appendProfileId
+                if (appendProfileId == null) {
+                    aiOutputFile = null
+                    aiVocalOutputFile = null
+                    aiOutputSettingsKey = null
+                    aiOutputSettings = null
+                }
+                openAiComposite(
+                    segments = fallbackSegments,
+                    startPositionMs = controller.positionMs,
+                    resumePlayback = shouldResume,
+                )
                 restoreSavedAiProfileOnEntry = false
                 onShowNotice(context.getString(R.string.ai_processing_canceled), false)
             } else if (selectedMode == PlaybackMode.AI) {
@@ -758,7 +936,7 @@ fun PlayerScreen(
                     AiVocalRemover.findCachedVariants(context, Uri.parse(uri))
                 }
                 aiCachedVariants = cachedVariants
-                val wantedProfileId = if (aiProfileSelectedDuringProcessing) {
+                val wantedProfileId = appendProfileId ?: if (aiProfileSelectedDuringProcessing) {
                     aiOutputProfileId
                 } else {
                     finishedTaskId
@@ -773,13 +951,24 @@ fun PlayerScreen(
                     aiOutputProfileId = readyVariant.id
                     aiOutputStartMs = readyVariant.startMs
                     aiOutputEndMs = readyVariant.endMs
+                    aiOutputSegments = readyVariant.processedSegments
+                    if (durationMs > 0) {
+                        val minimumSpan = minOf(MIN_PLAYBACK_LOOP_MS, durationMs)
+                        loopStartMs = readyVariant.startMs.coerceIn(
+                            0,
+                            (durationMs - minimumSpan).coerceAtLeast(0),
+                        )
+                        loopEndMs = readyVariant.endMs.coerceIn(loopStartMs + minimumSpan, durationMs)
+                        controller.setPlaybackLoopRange(loopStartMs, loopEndMs)
+                    }
                     rememberAiProfileSelection(readyVariant.id)
-                    openAiStems(
-                        musicFile = readyVariant.files.music,
-                        vocalsFile = readyVariant.files.vocals,
-                        segmentStartMs = readyVariant.startMs,
-                        segmentEndMs = readyVariant.endMs,
-                        startPositionMs = controller.positionMs,
+                    val selectedPosition = controller.positionMs.coerceIn(
+                        loopStartMs,
+                        (loopEndMs - 1).coerceAtLeast(loopStartMs),
+                    )
+                    openAiComposite(
+                        segments = readyVariant.processedSegments,
+                        startPositionMs = selectedPosition,
                         resumePlayback = shouldResume,
                     )
                 } else {
@@ -788,59 +977,65 @@ fun PlayerScreen(
                     aiOutputSettings = null
                     aiOutputSettingsKey = null
                     aiOutputProfileId = null
+                    openAiComposite(emptyList(), controller.positionMs, shouldResume)
                 }
             }
 
+            aiAppendTargetProfileId = null
+            aiAppendBaseSegments = emptyList()
+            aiAppendRequested = false
             aiCancelRequested = false
             aiProgress = 0f
             aiProcessingSettings = null
             aiProfileSelectedDuringProcessing = false
             aiPreviewWantsPlayback = false
-            aiPreviewMusicFile = null
-            aiPreviewVocalsFile = null
+            aiPreviewMusicFiles = emptyList()
+            aiPreviewVocalsFiles = emptyList()
             aiPreviewDurationMs = 0
+            aiOpenedMusicPaths = emptyList()
+            aiOpenedVocalsPaths = emptyList()
         }
     }
 
-    fun startAiSeparation(skipDownloadConfirmation: Boolean = false) {
-        if (aiProcessing) return
+    fun startAiSeparation(
+        skipDownloadConfirmation: Boolean = false,
+        addToCurrent: Boolean = false,
+    ) {
+        if (!aiAvailableOnDevice || aiProcessing) {
+            if (!aiAvailableOnDevice) selectedMode = PlaybackMode.LIVE
+            return
+        }
 
         val requestedSettings = currentAiSettings()
+        AiVocalRemover.saveLastSettings(context, requestedSettings)
         val clipStart = loopStartMs.coerceAtLeast(0)
         val clipEnd = loopEndMs.coerceAtLeast(clipStart + 1)
         if (durationMs <= 0 || clipEnd <= clipStart) return
 
-        val cachedVariant = aiCachedVariants.firstOrNull {
-            it.settings == requestedSettings &&
-                it.startMs == clipStart &&
-                it.endMs == clipEnd
+        val appendTarget = if (addToCurrent) {
+            aiOutputProfileId?.takeIf { id -> aiCachedVariants.any { it.id == id } }
+        } else {
+            null
         }
-        if (cachedVariant != null) {
-            aiOutputFile = cachedVariant.files.music
-            aiVocalOutputFile = cachedVariant.files.vocals
-            aiOutputSettingsKey = AiVocalRemover.settingsKey(cachedVariant.settings)
-            aiOutputSettings = cachedVariant.settings
-            aiOutputProfileId = cachedVariant.id
-            aiOutputStartMs = cachedVariant.startMs
-            aiOutputEndMs = cachedVariant.endMs
-            rememberAiProfileSelection(cachedVariant.id)
-            selectedMode = PlaybackMode.AI
-            controller.setVocalReduction(0f)
-            openAiStems(
-                musicFile = cachedVariant.files.music,
-                vocalsFile = cachedVariant.files.vocals,
-                segmentStartMs = cachedVariant.startMs,
-                segmentEndMs = cachedVariant.endMs,
-                startPositionMs = controller.positionMs,
-                resumePlayback = controller.playWhenReady || aiPreviewWantsPlayback,
-            )
+        if (addToCurrent && !hasUnprocessedAudio(clipStart, clipEnd, aiOutputSegments)) {
+            return
+        }
+        if (addToCurrent && appendTarget == null) {
+            onShowNotice(context.getString(R.string.select_result_to_append), true)
             return
         }
 
         if (!skipDownloadConfirmation &&
             AiVocalRemover.requiresModelDownloadConfirmation(context)
         ) {
+            aiAppendRequested = addToCurrent
             showAiDownloadConfirmation = true
+            return
+        }
+
+        val baseVariant = appendTarget?.let { id -> aiCachedVariants.firstOrNull { it.id == id } }
+        if (appendTarget != null && baseVariant == null) {
+            onShowNotice(context.getString(R.string.select_result_to_append), true)
             return
         }
 
@@ -856,6 +1051,9 @@ fun PlayerScreen(
         ).format(java.util.Date())
         val profileName = context.getString(R.string.ai_run_name, runNumber, dateTime)
 
+        aiAppendTargetProfileId = appendTarget
+        aiAppendBaseSegments = baseVariant?.processedSegments.orEmpty()
+        aiAppendRequested = false
         selectedMode = PlaybackMode.AI
         aiProcessing = true
         aiCancelRequested = false
@@ -864,15 +1062,10 @@ fun PlayerScreen(
         aiThreadCount = 0
         aiProcessingSettings = requestedSettings
         aiProfileSelectedDuringProcessing = false
-        aiOutputSettingsKey = AiVocalRemover.settingsKey(requestedSettings)
-        aiOutputSettings = requestedSettings
-        aiOutputProfileId = null
-        aiOutputStartMs = clipStart
-        aiOutputEndMs = clipEnd
-        aiOutputFile = null
-        aiVocalOutputFile = null
-        aiPreviewMusicFile = null
-        aiPreviewVocalsFile = null
+        aiPreviewMusicFiles = emptyList()
+        aiPreviewVocalsFiles = emptyList()
+        aiOpenedMusicPaths = emptyList()
+        aiOpenedVocalsPaths = emptyList()
         aiPreviewDurationMs = 0
         aiPreviewActive = true
         aiPreviewWantsPlayback = resumePlayback
@@ -886,6 +1079,19 @@ fun PlayerScreen(
         controller.pause()
         controller.setPlaybackLoopRange(clipStart, clipEnd)
         isPlaying = false
+
+        if (appendTarget == null) {
+            aiOutputSettingsKey = AiVocalRemover.settingsKey(requestedSettings)
+            aiOutputSettings = requestedSettings
+            aiOutputProfileId = null
+            aiOutputStartMs = clipStart
+            aiOutputEndMs = clipEnd
+            openAiComposite(emptyList(), startPosition, resumePlayback = false)
+        } else {
+            aiOutputProfileId = appendTarget
+            openAiComposite(aiAppendBaseSegments, startPosition, resumePlayback = false)
+        }
+
         aiQueueTaskId = AiProcessingQueue.enqueue(
             context = context,
             sourceUri = Uri.parse(uri),
@@ -895,8 +1101,9 @@ fun PlayerScreen(
             clipStartMs = clipStart,
             clipEndMs = clipEnd,
             profileName = profileName,
+            combineWithProfileId = appendTarget,
         )
-        aiOutputProfileId = aiQueueTaskId
+        if (appendTarget == null) aiOutputProfileId = aiQueueTaskId
     }
 
     fun cancelAiSeparation() {
@@ -914,7 +1121,6 @@ fun PlayerScreen(
         controller.pause()
         isPlaying = false
         selectedMode = PlaybackMode.AI
-        // Remember the prior play state even while no AI preview is ready yet.
         aiPreviewWantsPlayback = resumePlayback
         controller.setVocalReduction(0f)
         aiSessionProcessingStats = null
@@ -923,65 +1129,51 @@ fun PlayerScreen(
         if (aiProcessing) {
             aiProfileSelectedDuringProcessing = false
             aiPreviewActive = true
-            val previewMusic = aiPreviewMusicFile?.takeIf { it.isFile }
-            val previewVocals = aiPreviewVocalsFile?.takeIf { it.isFile }
-            if (previewMusic != null && previewVocals != null) {
-                val previewStart = activeQueueTask?.clipStartMs ?: aiOutputStartMs
-                val previewEnd = minOf(
-                    activeQueueTask?.clipEndMs ?: aiOutputEndMs,
-                    previewStart + aiPreviewDurationMs,
-                )
-                val previewPosition = currentPosition.takeIf {
-                    it >= previewStart && it < previewEnd
-                } ?: previewStart
-                aiPreviewStartPositionMs = previewPosition
-                aiOutputFile = previewMusic
-                aiVocalOutputFile = previewVocals
-                aiOutputSettings = aiProcessingSettings
-                aiOutputSettingsKey = activeQueueTask?.settingsKey
-                    ?: aiProcessingSettings?.let { AiVocalRemover.settingsKey(it) }
-                aiOutputProfileId = activeQueueTask?.id
-                aiOutputStartMs = previewStart
-                aiOutputEndMs = previewEnd
-                openAiStems(
-                    musicFile = previewMusic,
-                    vocalsFile = previewVocals,
-                    segmentStartMs = previewStart,
-                    segmentEndMs = previewEnd,
-                    startPositionMs = previewPosition,
-                    resumePlayback = resumePlayback,
-                )
+            val task = activeQueueTask
+            val previewSegments = task?.let(::buildAiPreviewSegments).orEmpty()
+            val visibleSegments = if (task?.combineWithProfileId != null) {
+                AiVocalRemover.overlayProcessedSegments(aiAppendBaseSegments, previewSegments)
             } else {
-                // A not-yet-produced partial result always starts at the beginning.
-                aiPreviewStartPositionMs = activeQueueTask?.clipStartMs ?: aiOutputStartMs
-                aiOutputFile = null
-                aiVocalOutputFile = null
-                aiOutputProfileId = activeQueueTask?.id
-                aiOutputSettingsKey = activeQueueTask?.settingsKey
-                    ?: aiProcessingSettings?.let(AiVocalRemover::settingsKey)
-                aiOutputSettings = aiProcessingSettings
-                // Keep the source paused; AI mode must never fall back to original audio.
+                previewSegments
             }
+            val fallbackSegments = if (visibleSegments.isNotEmpty()) {
+                visibleSegments
+            } else if (task?.combineWithProfileId != null) {
+                aiAppendBaseSegments
+            } else {
+                emptyList()
+            }
+            val previewPosition = currentPosition.coerceIn(
+                0,
+                (durationMs - 1).coerceAtLeast(0),
+            )
+            openAiComposite(fallbackSegments, previewPosition, resumePlayback)
             return
         }
 
         aiPreviewActive = false
-        aiOutputFile = null
-        aiVocalOutputFile = null
-        aiOutputSettingsKey = null
-        aiOutputSettings = null
         restoreSavedAiProfileOnEntry = true
-        // Cached profiles are restored by the AI-mode effect; no processing is started automatically.
+        // Saved intervals are restored asynchronously; until then AI mode plays the original.
+        openAiComposite(emptyList(), currentPosition, resumePlayback)
     }
 
-    fun selectCachedAiVariant(variant: AiSeparationVariant) {
+    fun selectCachedAiVariant(
+        variant: AiSeparationVariant,
+        preferredStartPositionMs: Int? = null,
+    ) {
         if (exportInProgress) return
         if (aiProcessing) aiProfileSelectedDuringProcessing = true
         val shouldResume = controller.playWhenReady || aiPreviewWantsPlayback
+        val positionBeforeSelection = preferredStartPositionMs ?: controller.positionMs
         aiPreviewActive = false
         aiPreviewWantsPlayback = shouldResume
         aiOverlapSeconds = variant.settings.overlapSeconds
         aiWindowSeconds = variant.settings.windowSeconds
+        aiConfiguredThreadCount = variant.settings.threads.coerceAtMost(maxConfigurableAiThreads)
+        AiVocalRemover.saveLastSettings(
+            context,
+            variant.settings.copy(threads = aiConfiguredThreadCount),
+        )
         aiOutputFile = variant.files.music
         aiVocalOutputFile = variant.files.vocals
         aiOutputSettingsKey = AiVocalRemover.settingsKey(variant.settings)
@@ -989,17 +1181,22 @@ fun PlayerScreen(
         aiOutputProfileId = variant.id
         aiOutputStartMs = variant.startMs
         aiOutputEndMs = variant.endMs
-        loopStartMs = variant.startMs
-        loopEndMs = variant.endMs
-        controller.setPlaybackLoopRange(loopStartMs, loopEndMs)
+        aiOutputSegments = variant.processedSegments
+        if (durationMs > 0) {
+            val minimumSpan = minOf(MIN_PLAYBACK_LOOP_MS, durationMs)
+            loopStartMs = variant.startMs.coerceIn(0, (durationMs - minimumSpan).coerceAtLeast(0))
+            loopEndMs = variant.endMs.coerceIn(loopStartMs + minimumSpan, durationMs)
+            controller.setPlaybackLoopRange(loopStartMs, loopEndMs)
+        }
         rememberAiProfileSelection(variant.id)
         selectedMode = PlaybackMode.AI
-        openAiStems(
-            musicFile = variant.files.music,
-            vocalsFile = variant.files.vocals,
-            segmentStartMs = variant.startMs,
-            segmentEndMs = variant.endMs,
-            startPositionMs = controller.positionMs,
+        val selectedPosition = positionBeforeSelection.coerceIn(
+            loopStartMs,
+            (loopEndMs - 1).coerceAtLeast(loopStartMs),
+        )
+        openAiComposite(
+            segments = variant.processedSegments,
+            startPositionMs = selectedPosition,
             resumePlayback = shouldResume,
         )
     }
@@ -1014,30 +1211,26 @@ fun PlayerScreen(
         aiPreviewWantsPlayback = false
         aiOverlapSeconds = task.overlapSeconds
         aiWindowSeconds = task.windowSeconds
-        aiOutputSettings = AiSeparationSettings(task.overlapSeconds, task.windowSeconds)
+        aiConfiguredThreadCount = task.threads
+        aiOutputSettings = AiSeparationSettings(task.overlapSeconds, task.windowSeconds, task.threads)
+        AiVocalRemover.saveLastSettings(
+            context,
+            AiSeparationSettings(task.overlapSeconds, task.windowSeconds, task.threads),
+        )
         aiOutputSettingsKey = task.settingsKey
-        aiOutputProfileId = task.id
-        aiOutputStartMs = task.clipStartMs
-        aiOutputEndMs = minOf(task.clipEndMs, task.clipStartMs + task.previewDurationMs)
-        aiOutputFile = null
-        aiVocalOutputFile = null
-        selectedMode = PlaybackMode.AI
-        controller.setVocalReduction(0f)
-        val musicFile = aiPreviewMusicFile?.takeIf { it.isFile } ?: return
-        val vocalsFile = aiPreviewVocalsFile?.takeIf { it.isFile } ?: return
-        val previewEnd = minOf(task.clipEndMs, task.clipStartMs + aiPreviewDurationMs)
-        loopStartMs = task.clipStartMs
-        loopEndMs = task.clipEndMs
-        controller.setPlaybackLoopRange(loopStartMs, loopEndMs)
-        aiOutputEndMs = previewEnd
-        aiOutputFile = musicFile
-        aiVocalOutputFile = vocalsFile
-        aiOutputEndMs = previewEnd
-        openAiStems(
-            musicFile = musicFile,
-            vocalsFile = vocalsFile,
-            segmentStartMs = task.clipStartMs,
-            segmentEndMs = previewEnd,
+        if (task.combineWithProfileId == null) {
+            aiOutputProfileId = task.id
+        } else {
+            aiOutputProfileId = task.combineWithProfileId
+        }
+        val preview = buildAiPreviewSegments(task)
+        val visibleSegments = if (task.combineWithProfileId != null) {
+            AiVocalRemover.overlayProcessedSegments(aiAppendBaseSegments, preview)
+        } else {
+            preview
+        }
+        openAiComposite(
+            segments = if (visibleSegments.isNotEmpty()) visibleSegments else aiAppendBaseSegments,
             startPositionMs = task.clipStartMs,
             resumePlayback = false,
         )
@@ -1049,6 +1242,7 @@ fun PlayerScreen(
                 AiVocalRemover.findCachedVariants(context, Uri.parse(uri))
             }
             aiCachedVariants = cachedVariants
+            aiResultsLoaded = true
 
             if (restoreSavedAiProfileOnEntry && !aiProcessing) {
                 restoreSavedAiProfileOnEntry = false
@@ -1062,9 +1256,15 @@ fun PlayerScreen(
                 } else {
                     aiOutputFile = null
                     aiVocalOutputFile = null
+                    aiOutputSegments = emptyList()
                     aiOutputSettingsKey = null
                     aiOutputSettings = null
                     aiOutputProfileId = null
+                    openAiComposite(
+                        emptyList(),
+                        controller.positionMs,
+                        controller.playWhenReady,
+                    )
                 }
             }
         }
@@ -1124,7 +1324,10 @@ fun PlayerScreen(
                 TextButton(
                     onClick = {
                         showAiDownloadConfirmation = false
-                        startAiSeparation(skipDownloadConfirmation = true)
+                        startAiSeparation(
+                            skipDownloadConfirmation = true,
+                            addToCurrent = aiAppendRequested,
+                        )
                     },
                 ) {
                     Text(context.getString(R.string.download_and_continue))
@@ -1175,6 +1378,105 @@ fun PlayerScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showDeleteAiConfirmation = false }) {
+                    Text(context.getString(R.string.cancel))
+                }
+            },
+        )
+    }
+
+    pendingProcessedSegmentDeletion?.let { (profileId, segmentToDelete) ->
+        val rangeLabel = "${formatTime(segmentToDelete.rangeStartMs)}–${formatTime(segmentToDelete.rangeEndMs)}"
+        AlertDialog(
+            onDismissRequest = { pendingProcessedSegmentDeletion = null },
+            title = { Text(context.getString(R.string.delete_processed_segment_title)) },
+            text = {
+                Text(context.getString(R.string.delete_processed_segment_message, rangeLabel))
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingProcessedSegmentDeletion = null
+                        val isSelectedResult = profileId == aiOutputProfileId
+                        val segmentsBeforeDeletion = if (isSelectedResult) {
+                            aiOutputSegments
+                        } else {
+                            aiCachedVariants.firstOrNull { it.id == profileId }
+                                ?.processedSegments.orEmpty()
+                        }
+                        val remainingSegments = segmentsBeforeDeletion.filterNot { segment ->
+                            segment.id == segmentToDelete.id &&
+                                segment.sourceStartMs == segmentToDelete.sourceStartMs &&
+                                segment.sourceEndMs == segmentToDelete.sourceEndMs &&
+                                segment.rangeStartMs == segmentToDelete.rangeStartMs &&
+                                segment.rangeEndMs == segmentToDelete.rangeEndMs
+                        }
+                        val resumePlayback = isSelectedResult &&
+                            (controller.playWhenReady || aiPreviewWantsPlayback)
+                        val positionBeforeDeletion = controller.positionMs
+                        if (isSelectedResult) {
+                            aiPreviewWantsPlayback = resumePlayback
+                            // Release the active composition before the last reference to a stem
+                            // can be removed from disk.
+                            controller.pause()
+                            controller.open(
+                                uri = uri,
+                                startPositionMs = positionBeforeDeletion,
+                                playWhenReady = false,
+                            ) {
+                                syncPlaybackTimeline()
+                            }
+                        }
+                        scope.launch {
+                            val saved = withContext(Dispatchers.IO) {
+                                AiVocalRemover.updateCachedVariantSegments(
+                                    context,
+                                    Uri.parse(uri),
+                                    profileId,
+                                    remainingSegments,
+                                )
+                            }
+                            if (!saved) {
+                                if (isSelectedResult) {
+                                    openAiComposite(
+                                        segmentsBeforeDeletion,
+                                        positionBeforeDeletion,
+                                        resumePlayback,
+                                    )
+                                }
+                                onShowNotice(context.getString(R.string.profile_delete_failed), true)
+                                return@launch
+                            }
+                            val refreshedVariants = withContext(Dispatchers.IO) {
+                                AiVocalRemover.findCachedVariants(context, Uri.parse(uri))
+                            }
+                            aiCachedVariants = refreshedVariants
+                            aiResultsLoaded = true
+                            if (isSelectedResult) {
+                                val nextVariant = refreshedVariants.firstOrNull { it.id == profileId }
+                                    ?: refreshedVariants.firstOrNull()
+                                if (nextVariant != null) {
+                                    selectCachedAiVariant(nextVariant, positionBeforeDeletion)
+                                } else {
+                                    aiOutputFile = null
+                                    aiVocalOutputFile = null
+                                    aiOutputSettingsKey = null
+                                    aiOutputSettings = null
+                                    aiOutputProfileId = null
+                                    aiOutputSegments = emptyList()
+                                    openAiComposite(
+                                        emptyList(),
+                                        positionBeforeDeletion,
+                                        resumePlayback,
+                                    )
+                                }
+                            }
+                            onShowNotice(context.getString(R.string.processed_segment_deleted), false)
+                        }
+                    },
+                ) { Text(context.getString(R.string.delete)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingProcessedSegmentDeletion = null }) {
                     Text(context.getString(R.string.cancel))
                 }
             },
@@ -1235,38 +1537,19 @@ fun PlayerScreen(
                         "landscape=$isLandscape",
                 )
             }
-            val hasAvailableAiStems =
-                aiOutputFile?.isFile == true && aiVocalOutputFile?.isFile == true
-            val canControlPlayback = !exportInProgress &&
-                (selectedMode != PlaybackMode.AI || hasAvailableAiStems)
-            val selectedAiSettings = currentAiSettings()
-            val selectedAiSettingsKey = AiVocalRemover.settingsKey(selectedAiSettings)
+            val canControlPlayback = !exportInProgress
             val hasSelectedAiResult = aiOutputFile?.isFile == true &&
                 aiVocalOutputFile?.isFile == true
             val selectedVariantForCurrentSettings = aiCachedVariants.firstOrNull {
                 it.id == aiOutputProfileId
             }
-            val hasCurrentSettingsResult = hasSelectedAiResult &&
-                aiOutputSettingsKey == selectedAiSettingsKey &&
-                selectedVariantForCurrentSettings != null &&
-                selectedVariantForCurrentSettings.settings == selectedAiSettings &&
-                selectedVariantForCurrentSettings.startMs == loopStartMs &&
-                selectedVariantForCurrentSettings.endMs == loopEndMs
-            val hasCachedVariantForCurrentSettings = aiCachedVariants.any {
-                it.settings == selectedAiSettings &&
-                    it.startMs == loopStartMs &&
-                    it.endMs == loopEndMs
-            }
-            val aiAvailableRange = when {
-                aiProcessing && aiPreviewActive && activeQueueTask != null && activeQueueTask.previewDurationMs > 0 -> {
-                    activeQueueTask.clipStartMs to minOf(
-                        activeQueueTask.clipEndMs,
-                        activeQueueTask.clipStartMs + activeQueueTask.previewDurationMs,
-                    )
-                }
-                hasAvailableAiStems && aiOutputProfileId != null -> aiOutputStartMs to aiOutputEndMs
-                else -> null
-            }
+            val canProcessFragment = selectedVariantForCurrentSettings != null &&
+                selectedVariantForCurrentSettings.id == aiOutputProfileId &&
+                aiOutputSegments.isNotEmpty() &&
+                hasUnprocessedAudio(loopStartMs, loopEndMs, aiOutputSegments)
+            val aiProcessedRanges = aiOutputSegments
+                .sortedBy { it.rangeStartMs }
+                .map { it.rangeStartMs to it.rangeEndMs }
             LazyColumn(
                 state = listState,
                 modifier = Modifier
@@ -1307,6 +1590,30 @@ fun PlayerScreen(
                     )
                     IconButton(
                         onClick = {
+                            createDocumentLauncher.launch(
+                                if (selectedMode == PlaybackMode.AI) suggestedAiMixName else suggestedOutputName,
+                            )
+                        },
+                        enabled = !exportInProgress && !aiProcessing,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Save,
+                            contentDescription = context.getString(R.string.save),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    IconButton(
+                        onClick = { shareCurrentAudio() },
+                        enabled = !exportInProgress && !aiProcessing,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Share,
+                            contentDescription = context.getString(R.string.share),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    IconButton(
+                        onClick = {
                             renameText = title
                             showRenameDialog = true
                         },
@@ -1314,8 +1621,69 @@ fun PlayerScreen(
                         Icon(
                             imageVector = Icons.Default.Edit,
                             contentDescription = context.getString(R.string.rename_file),
-                            tint = MaterialTheme.colorScheme.primary,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    }
+                    Box {
+                        IconButton(onClick = { showHelpMenu = true }) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.HelpOutline,
+                                contentDescription = context.getString(R.string.help),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showHelpMenu,
+                            onDismissRequest = { showHelpMenu = false },
+                            modifier = Modifier.widthIn(max = 320.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier.widthIn(max = 320.dp).padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = context.getString(R.string.help_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = context.getString(R.string.help_ab_range),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                when (selectedMode) {
+                                    PlaybackMode.ORIGINAL -> Text(
+                                        text = context.getString(R.string.help_original_mode),
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                    PlaybackMode.LIVE -> Text(
+                                        text = context.getString(R.string.fast_stereo_cancellation_note),
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                    PlaybackMode.AI -> {
+                                        Text(
+                                            text = context.getString(R.string.help_ai_mode),
+                                            style = MaterialTheme.typography.bodySmall,
+                                        )
+                                        Text(
+                                            text = context.getString(R.string.stems_aligned_note),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        Text(
+                                            text = context.getString(R.string.overlap_explanation),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        Text(
+                                            text = context.getString(R.string.ai_threads_explanation),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1358,12 +1726,27 @@ fun PlayerScreen(
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
                                     text = formatTime(0),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                                if (!isLandscape) {
+                                    Box(
+                                        modifier = Modifier.weight(1f),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = context.getString(R.string.ab_range),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                } else {
+                                    Spacer(Modifier.weight(1f))
+                                }
                                 Text(
                                     text = formatTime(durationMs),
                                     style = MaterialTheme.typography.labelSmall,
@@ -1374,8 +1757,12 @@ fun PlayerScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 contentAlignment = Alignment.Center,
                             ) {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth(0.9f),
+                                    contentAlignment = Alignment.Center,
+                                ) {
                                 Canvas(
-                                    modifier = Modifier.fillMaxWidth(0.9f).height(4.dp),
+                                    modifier = Modifier.fillMaxWidth().height(4.dp),
                                 ) {
                                     val centerY = size.height / 2f
                                     val stroke = 4.dp.toPx()
@@ -1397,7 +1784,7 @@ fun PlayerScreen(
                                         strokeWidth = stroke,
                                         cap = StrokeCap.Round,
                                     )
-                                    aiAvailableRange?.let { range ->
+                                    aiProcessedRanges.forEach { range ->
                                         drawLine(
                                             color = availableRangeColor,
                                             start = Offset(xFor(range.first), centerY),
@@ -1408,7 +1795,7 @@ fun PlayerScreen(
                                     }
                                 }
                                 RangeSlider(
-                                    modifier = Modifier.fillMaxWidth(0.9f),
+                                    modifier = Modifier.fillMaxWidth(),
                                     value = loopStartMs.toFloat()..loopEndMs.toFloat(),
                                     enabled = !exportInProgress && durationMs > 0,
                                 onValueChange = { proposedRange ->
@@ -1440,6 +1827,15 @@ fun PlayerScreen(
                                         inactiveTrackColor = Color.Transparent,
                                     ),
                                 )
+                                }
+                                if (isLandscape) {
+                                    Text(
+                                        text = context.getString(R.string.ab_range),
+                                        modifier = Modifier.align(Alignment.CenterStart).width(32.dp),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                             }
                         }
 
@@ -1584,16 +1980,18 @@ fun PlayerScreen(
                             ),
                         )
                         Spacer(Modifier.width(8.dp))
-                        FilterChip(
-                            selected = selectedMode == PlaybackMode.AI,
-                            enabled = !exportInProgress,
-                            onClick = { selectAiMode() },
-                            label = { Text(context.getString(R.string.ai_split)) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primary,
-                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-                            ),
-                        )
+                        if (aiAvailableOnDevice) {
+                            FilterChip(
+                                selected = selectedMode == PlaybackMode.AI,
+                                enabled = !exportInProgress,
+                                onClick = { selectAiMode() },
+                                label = { Text(context.getString(R.string.ai_split)) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                                ),
+                            )
+                        }
                     }
                 }
             }
@@ -1608,7 +2006,7 @@ fun PlayerScreen(
 
 
 
-                        if (aiProcessing || !hasSelectedAiResult || aiSessionProcessingStats != null) {
+                        if (aiProcessing || aiSessionProcessingStats != null) {
                         Surface(
                             color = MaterialTheme.colorScheme.surface,
                             shape = RoundedCornerShape(16.dp),
@@ -1700,13 +2098,26 @@ fun PlayerScreen(
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.primary,
                                         )
-                                    } else if (!hasSelectedAiResult) {
-                                        Spacer(Modifier.height(8.dp))
-                                        Text(
-                                            text = context.getString(R.string.nothing_starts_automatically),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
+                                    }
+                                }
+                                if (aiProcessing) {
+                                    Spacer(Modifier.height(8.dp))
+                                    Button(
+                                        onClick = { cancelAiSeparation() },
+                                        enabled = !aiCancelRequested,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(12.dp),
+                                    ) {
+                                        if (aiCancelRequested) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(18.dp),
+                                                strokeWidth = 2.dp,
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(context.getString(R.string.canceling))
+                                        } else {
+                                            Text(context.getString(R.string.cancel_ai))
+                                        }
                                     }
                                 }
 
@@ -1761,11 +2172,6 @@ fun PlayerScreen(
                                         activeTrackColor = MaterialTheme.colorScheme.primary,
                                     ),
                                 )
-                                Text(
-                                    text = context.getString(R.string.fast_stereo_cancellation_note),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
                             }
                         }
 
@@ -1774,8 +2180,8 @@ fun PlayerScreen(
                     val hasCachedAiStems = aiOutputFile?.isFile == true &&
                         aiVocalOutputFile?.isFile == true
                     val hasPreviewAiStems = aiProcessing &&
-                        aiPreviewMusicFile?.isFile == true &&
-                        aiPreviewVocalsFile?.isFile == true
+                        aiPreviewMusicFiles.isNotEmpty() &&
+                        aiPreviewVocalsFiles.isNotEmpty()
                     if (selectedMode == PlaybackMode.AI && (hasCachedAiStems || hasPreviewAiStems)) {
                         Surface(
                             color = MaterialTheme.colorScheme.surface,
@@ -1792,150 +2198,82 @@ fun PlayerScreen(
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
                                 Spacer(Modifier.height(8.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = context.getString(R.string.music),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                    )
-                                    Text(
-                                        text = "${(musicIntensity * 100).toInt()}%",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
+                                if (isLandscape) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                    ) {
+                                        AiStemVolumeControl(
+                                            label = context.getString(R.string.music),
+                                            value = musicIntensity,
+                                            enabled = !exportInProgress,
+                                            modifier = Modifier.weight(1f),
+                                            onValueChange = { value ->
+                                                musicIntensity = value
+                                                controller.setStemVolumes(musicIntensity, vocalsIntensity)
+                                            },
+                                        )
+                                        AiStemVolumeControl(
+                                            label = context.getString(R.string.vocals),
+                                            value = vocalsIntensity,
+                                            enabled = !exportInProgress,
+                                            modifier = Modifier.weight(1f),
+                                            onValueChange = { value ->
+                                                vocalsIntensity = value
+                                                controller.setStemVolumes(musicIntensity, vocalsIntensity)
+                                            },
+                                        )
+                                    }
+                                } else {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth(0.9f).align(Alignment.CenterHorizontally),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        AiStemVolumeControl(
+                                            label = context.getString(R.string.music),
+                                            value = musicIntensity,
+                                            enabled = !exportInProgress,
+                                            onValueChange = { value ->
+                                                musicIntensity = value
+                                                controller.setStemVolumes(musicIntensity, vocalsIntensity)
+                                            },
+                                        )
+                                        AiStemVolumeControl(
+                                            label = context.getString(R.string.vocals),
+                                            value = vocalsIntensity,
+                                            enabled = !exportInProgress,
+                                            onValueChange = { value ->
+                                                vocalsIntensity = value
+                                                controller.setStemVolumes(musicIntensity, vocalsIntensity)
+                                            },
+                                        )
+                                    }
                                 }
-                                Slider(
-
-                                    modifier = Modifier.fillMaxWidth(0.9f),
-                                    value = musicIntensity,
-                                    onValueChange = { value ->
-                                        musicIntensity = value
-                                        controller.setStemVolumes(musicIntensity, vocalsIntensity)
-                                    },
-                                    enabled = !exportInProgress,
-                                    valueRange = 0f..1f,
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = MaterialTheme.colorScheme.primary,
-                                        activeTrackColor = MaterialTheme.colorScheme.primary,
-                                    ),
-                                )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = context.getString(R.string.vocals),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                    )
-                                    Text(
-                                        text = "${(vocalsIntensity * 100).toInt()}%",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
-                                }
-                                Slider(
-
-                                    modifier = Modifier.fillMaxWidth(0.9f),
-                                    value = vocalsIntensity,
-                                    onValueChange = { value ->
-                                        vocalsIntensity = value
-                                        controller.setStemVolumes(musicIntensity, vocalsIntensity)
-                                    },
-                                    enabled = !exportInProgress,
-                                    valueRange = 0f..1f,
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = MaterialTheme.colorScheme.primary,
-                                        activeTrackColor = MaterialTheme.colorScheme.primary,
-                                    ),
-                                )
-                                Text(
-                                    text = context.getString(R.string.stems_aligned_note),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
                             }
                         }
                         Spacer(Modifier.height(12.dp))
                     }
 
-                    val canExportCurrentMode = selectedMode != PlaybackMode.AI ||
-                        (aiOutputSettingsKey != null && aiOutputFile?.isFile == true &&
-                            aiVocalOutputFile?.isFile == true)
-
-                    if (canExportCurrentMode) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Button(
-                                onClick = {
-                                    createDocumentLauncher.launch(
-                                        if (selectedMode == PlaybackMode.AI) suggestedAiMixName else suggestedOutputName,
-                                    )
-                                },
-                                enabled = !exportInProgress && !aiProcessing && canExportCurrentMode,
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(14.dp),
-                            ) {
-                                Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    context.getString(R.string.save),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    maxLines = 1,
-                                )
-                            }
-
-                            OutlinedButton(
-                                onClick = { shareCurrentAudio() },
-                                enabled = !exportInProgress && !aiProcessing && canExportCurrentMode,
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(14.dp),
-                            ) {
-                                Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    context.getString(R.string.share),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
-                    }
-
-                    if (selectedMode == PlaybackMode.AI && (aiProcessing || !hasCurrentSettingsResult)) {
-                        Spacer(Modifier.height(10.dp))
+                    if (
+                        selectedMode == PlaybackMode.AI &&
+                        !aiProcessing &&
+                        aiResultsLoaded &&
+                        aiCachedVariants.isEmpty()
+                    ) {
+                        Spacer(Modifier.height(8.dp))
                         Button(
-                            onClick = {
-                                if (aiProcessing) cancelAiSeparation()
-                                else startAiSeparation()
-                            },
-                            enabled = !aiCancelRequested && (aiProcessing || !exportInProgress),
+                            onClick = { startAiSeparation() },
+                            enabled = !exportInProgress,
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(12.dp),
                         ) {
-                            if (aiProcessing && aiCancelRequested) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(context.getString(R.string.canceling))
-                            } else {
-                                val actionLabel = when {
-                                    aiProcessing -> R.string.cancel_ai
-                                    hasCachedVariantForCurrentSettings -> R.string.load_saved_result
-                                    else -> R.string.start_ai_processing
-                                }
-                                Text(context.getString(actionLabel))
-                            }
+                            Text(
+                                context.getString(R.string.start_ai_processing),
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                            )
                         }
+                        Spacer(Modifier.height(8.dp))
                     }
 
                     if (exportInProgress) {
@@ -1950,9 +2288,6 @@ fun PlayerScreen(
 
 
                     if (selectedMode == PlaybackMode.AI && aiCachedVariants.isNotEmpty()) {
-                        val selectedVariant = aiCachedVariants.firstOrNull {
-                            it.id == aiOutputProfileId
-                        }
                         Surface(
                             color = MaterialTheme.colorScheme.surface,
                             shape = RoundedCornerShape(18.dp),
@@ -1963,8 +2298,7 @@ fun PlayerScreen(
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth()
-                                        .clickable { aiResultsExpanded = !aiResultsExpanded },
+                                    modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(
@@ -1977,12 +2311,26 @@ fun PlayerScreen(
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.onSurface,
                                     )
-                                    Icon(
-                                        if (aiResultsExpanded) Icons.Default.ExpandLess
-                                        else Icons.Default.ExpandMore,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
+                                    IconButton(
+                                        onClick = { startAiSeparation() },
+                                        enabled = !exportInProgress && !aiProcessing,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Add,
+                                            contentDescription = context.getString(R.string.new_ai_result),
+                                            tint = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { aiResultsExpanded = !aiResultsExpanded },
+                                    ) {
+                                        Icon(
+                                            if (aiResultsExpanded) Icons.Default.ExpandLess
+                                            else Icons.Default.ExpandMore,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
                                 }
                                 if (aiResultsExpanded) {
                                     aiCachedVariants.forEach { variant ->
@@ -2025,7 +2373,7 @@ fun PlayerScreen(
                                                             Icon(
                                                                 Icons.Default.Edit,
                                                                 contentDescription = context.getString(R.string.rename_result),
-                                                                tint = MaterialTheme.colorScheme.primary,
+                                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                                             )
                                                         }
                                                         IconButton(
@@ -2035,7 +2383,75 @@ fun PlayerScreen(
                                                             Icon(
                                                                 Icons.Default.Delete,
                                                                 contentDescription = context.getString(R.string.delete_selected_profile),
-                                                                tint = MaterialTheme.colorScheme.error,
+                                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                                if (isSelected) {
+                                                    FlowRow(
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                                ) {
+                                                    variant.processedSegments.sortedBy { it.rangeStartMs }
+                                                        .forEach { segment ->
+                                                            Surface(
+                                                                shape = RoundedCornerShape(50.dp),
+                                                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                                            ) {
+                                                                Row(
+                                                                    modifier = Modifier.padding(
+                                                                        start = 10.dp,
+                                                                        end = 2.dp,
+                                                                        top = 2.dp,
+                                                                        bottom = 2.dp,
+                                                                    ),
+                                                                    verticalAlignment = Alignment.CenterVertically,
+                                                                ) {
+                                                                    Text(
+                                                                        text = "${formatTime(segment.rangeStartMs)}–${formatTime(segment.rangeEndMs)}",
+                                                                        style = MaterialTheme.typography.labelMedium,
+                                                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                                    )
+                                                                    IconButton(
+                                                                        onClick = {
+                                                                            pendingProcessedSegmentDeletion =
+                                                                                variant.id to segment
+                                                                        },
+                                                                        enabled = !exportInProgress && !aiProcessing,
+                                                                        modifier = Modifier.size(28.dp),
+                                                                    ) {
+                                                                        Icon(
+                                                                            imageVector = Icons.Default.Close,
+                                                                            contentDescription = context.getString(R.string.delete),
+                                                                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                                            modifier = Modifier.size(16.dp),
+                                                                        )
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                if (isSelected && canProcessFragment && !aiProcessing && !exportInProgress) {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.End,
+                                                    ) {
+                                                        Button(
+                                                            onClick = { startAiSeparation(addToCurrent = true) },
+                                                            enabled = !aiCancelRequested,
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            shape = RoundedCornerShape(12.dp),
+                                                        ) {
+                                                            Text(
+                                                                context.getString(
+                                                                    R.string.add_fragment_range,
+                                                                    formatTime(loopStartMs),
+                                                                    formatTime(loopEndMs),
+                                                                ),
+                                                                maxLines = 1,
+                                                                style = MaterialTheme.typography.labelLarge,
                                                             )
                                                         }
                                                     }
@@ -2043,18 +2459,14 @@ fun PlayerScreen(
                                                 if (isSelected) {
                                                     Text(
                                                         text = context.getString(
-                                                            R.string.result_range,
-                                                            formatTime(variant.startMs),
-                                                            formatTime(variant.endMs),
-                                                        ),
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    )
-                                                    Text(
-                                                        text = context.getString(
                                                             R.string.result_settings,
                                                             formatSeconds(variant.settings.overlapSeconds, language.locale()),
                                                             variant.settings.windowSeconds,
+                                                            if (variant.settings.threads == AiVocalRemover.AUTO_THREAD_COUNT) {
+                                                                context.getString(R.string.ai_threads_auto)
+                                                            } else {
+                                                                variant.settings.threads.toString()
+                                                            },
                                                         ),
                                                         style = MaterialTheme.typography.bodySmall,
                                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -2073,17 +2485,6 @@ fun PlayerScreen(
                                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                         )
                                                     }
-                                                } else {
-                                                    Text(
-                                                        text = context.getString(
-                                                            R.string.result_range,
-                                                            formatTime(variant.startMs),
-                                                            formatTime(variant.endMs),
-                                                        ),
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        maxLines = 1,
-                                                    )
                                                 }
                                             }
                                         }
@@ -2153,7 +2554,7 @@ fun PlayerScreen(
                                         onValueChange = { aiOverlapSeconds = (it * 4f).roundToInt() / 4f },
                                         enabled = !aiProcessing && !exportInProgress,
                                         valueRange = AiVocalRemover.MIN_OVERLAP_SECONDS..AiVocalRemover.MAX_OVERLAP_SECONDS,
-                                        steps = 18,
+                                        steps = 15,
                                     )
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -2164,33 +2565,53 @@ fun PlayerScreen(
                                         Text(context.getString(R.string.more_overlap), style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
-                                    Spacer(Modifier.height(8.dp))
+                                    Spacer(Modifier.height(10.dp))
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Text(context.getString(R.string.processing_window), style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
-                                        Text("${aiWindowSeconds} s", style = MaterialTheme.typography.labelLarge,
-                                            color = MaterialTheme.colorScheme.primary)
+                                        Text(
+                                            context.getString(R.string.ai_thread_count),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                        Text(
+                                            if (aiConfiguredThreadCount == AiVocalRemover.AUTO_THREAD_COUNT) {
+                                                context.getString(R.string.ai_threads_auto)
+                                            } else {
+                                                aiConfiguredThreadCount.toString()
+                                            },
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
                                     }
                                     Slider(
-
                                         modifier = Modifier.fillMaxWidth(0.9f),
-                                        value = aiWindowSeconds.toFloat(),
-                                        onValueChange = { aiWindowSeconds = (it / 5f).roundToInt() * 5 },
+                                        value = aiConfiguredThreadCount.toFloat()
+                                            .coerceIn(0f, maxConfigurableAiThreads.toFloat()),
+                                        onValueChange = { aiConfiguredThreadCount = it.roundToInt() },
                                         enabled = !aiProcessing && !exportInProgress,
-                                        valueRange = AiVocalRemover.MIN_WINDOW_SECONDS.toFloat()..AiVocalRemover.MAX_WINDOW_SECONDS.toFloat(),
-                                        steps = ((AiVocalRemover.MAX_WINDOW_SECONDS - AiVocalRemover.MIN_WINDOW_SECONDS) / 5 - 1).coerceAtLeast(0),
+                                        valueRange = 0f..maxConfigurableAiThreads.toFloat(),
+                                        steps = (maxConfigurableAiThreads - 1).coerceAtLeast(0),
                                     )
-                                    Text(context.getString(
-                                        R.string.overlap_explanation,
-                                        AiVocalRemover.MIN_WINDOW_SECONDS,
-                                        AiVocalRemover.MAX_WINDOW_SECONDS,
-                                    ),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            context.getString(R.string.ai_threads_auto),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        Text(
+                                            maxConfigurableAiThreads.toString(),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+
                                 }
                             }
                         
@@ -2408,6 +2829,45 @@ private fun PlaybackTransportControls(
 }
 
 @Composable
+private fun AiStemVolumeControl(
+    label: String,
+    value: Float,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onValueChange: (Float) -> Unit,
+) {
+    Column(modifier = modifier) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = "${(value * 100).toInt()}%",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+        Slider(
+            modifier = Modifier.fillMaxWidth(),
+            value = value,
+            onValueChange = onValueChange,
+            enabled = enabled,
+            valueRange = 0f..1f,
+            colors = SliderDefaults.colors(
+                thumbColor = MaterialTheme.colorScheme.primary,
+                activeTrackColor = MaterialTheme.colorScheme.primary,
+            ),
+        )
+    }
+}
+
+@Composable
 private fun PitchButton(
     label: String,
     enabled: Boolean = true,
@@ -2438,15 +2898,15 @@ private fun PitchButton(
 private fun formatPitch(halves: Int): String {
     if (halves == 0) return "0"
     val sign = if (halves > 0) "+" else "−"
-    val absHalves = abs(halves)
-    val value = if (absHalves % 2 == 0) {
-        (absHalves / 2).toString()
-    } else if (absHalves == 1) {
-        "½"
-    } else {
-        (absHalves / 2).toString() + "½"
+    val quarterTones = abs(halves)
+    val wholeTones = quarterTones / 4
+    val fraction = when (quarterTones % 4) {
+        1 -> "¼"
+        2 -> "½"
+        3 -> "¾"
+        else -> ""
     }
-    return sign + value
+    return "$sign$wholeTones$fraction"
 }
 
 private fun formatTime(ms: Int): String {

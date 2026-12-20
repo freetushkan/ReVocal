@@ -38,7 +38,11 @@
     <string name="faster">Faster</string>
     <string name="more_overlap">More overlap</string>
     <string name="processing_window">Processing window</string>
-    <string name="overlap_explanation">A small overlap avoids repeating too much work. Increase it only if you hear seams between sections. The app window can be %1$d–%2$d seconds; the model\'s internal 15-second window stays unchanged.</string>
+    <string name="ai_thread_count">AI model threads</string>
+    <string name="ai_threads_auto">Auto</string>
+    <string name="ai_threads_explanation">Auto selects a thread count based on available memory. Manual mode sets the number of threads used by the AI model.</string>
+    <string name="overlap_explanation">Overlap adds context at the joins between adjacent blocks and increases processing time.</string>
+    <string name="new_ai_result">Create a new AI result</string>
     <string name="saved_profiles">Saved results</string>
     <string name="saved_profiles_count">Results · %1$d</string>
     <string name="profile_picker_hint">Select a saved AI result.</string>
@@ -49,20 +53,24 @@
     <string name="estimated_remaining">Estimated remaining: %1$s</string>
     <string name="estimated_remaining_with_threads">Estimated remaining: %1$s (threads: %2$d)</string>
     <string name="result_ready">The result is ready. You can adjust the stem levels, save it or share it.</string>
-    <string name="nothing_starts_automatically">Processing does not start automatically. Press the button when you are ready.</string>
     <string name="preview_ready">Ready to listen: %1$s</string>
     <string name="restart_preview">Restart preview</string>
     <string name="listen">Listen</string>
     <string name="canceling">Canceling…</string>
     <string name="cancel_ai">Cancel</string>
-    <string name="load_saved_result">Load saved result</string>
     <string name="processing_profile">Processing · %1$s s · %2$d s window</string>
     <string name="open_ready_result">Open completed result</string>
     <string name="start_ai_processing">Start AI processing</string>
+    <string name="process_fragment">Process fragment</string>
+    <string name="delete_processed_segment_title">Delete processed fragment?</string>
+    <string name="delete_processed_segment_message">Remove the processed range %1$s from this result? The rest of the result will be kept.</string>
+    <string name="processed_segment_deleted">Processed fragment deleted.</string>
+    <string name="select_result_to_append">Select a saved result to add this interval to.</string>
+    <string name="ab_range">A-B</string>
     <string name="advanced_settings">Advanced settings</string>
     <string name="hide_advanced_settings">Hide advanced settings</string>
     <string name="live_vocal_reduction">Live vocal reduction</string>
-    <string name="fast_stereo_cancellation_note">Real-time stereo-center cancellation; AI mode separates music and vocals much longer but should sound cleaner.</string>
+    <string name="fast_stereo_cancellation_note">Reduces center-panned sound mainly from 120 Hz to 7 kHz. Bass, treble and side-panned instruments are preserved where possible. Centered instruments can also be reduced.</string>
     <string name="ai_stem_levels">AI stem levels</string>
     <string name="music">Music</string>
     <string name="vocals">Vocals</string>
@@ -153,6 +161,11 @@
     <string name="export_log">Export log</string>
     <string name="log_exported">Log exported</string>
     <string name="log_export_failed">Could not export the diagnostic log.</string>
+    <string name="clear_all_logs">Clear all logs</string>
+    <string name="clear_logs_title">Clear all logs?</string>
+    <string name="clear_logs_confirmation">This permanently deletes the current log, saved session logs, and AI diagnostic traces. Audio files and generated results are not affected. Process-exit history retained by Android is system-managed and may still appear in future reports.</string>
+    <string name="logs_cleared">All diagnostic logs have been deleted.</string>
+    <string name="logs_clear_failed">Some diagnostic logs could not be deleted. Try again.</string>
     <string name="external_import">Import from other apps</string>
     <string name="accept_shared_audio_files">Receive audio files</string>
     <string name="accept_shared_audio_files_hint">Show ReVocal in apps that share audio files</string>
@@ -181,8 +194,18 @@
     <string name="rename_result_title">Rename AI result</string>
     <string name="result_name">Name</string>
     <string name="result_range">A–B · %1$s – %2$s</string>
-    <string name="result_settings">Overlap %1$s s · window %2$d s</string>
+    <string name="result_ranges">Processed: %1$s</string>
+    <string name="result_settings">Overlap %1$s s · window %2$d s · threads: %3$s</string>
     <string name="ai_run_name">Run %1$d · %2$s</string>
     <string name="ai_not_enough_memory">Not enough memory to process this range. Try a shorter A–B section or close other apps.</string>
     <string name="export_range_outside_result">The selected A–B range does not overlap this AI result.</string>
+
+    <!-- Player help menu -->
+    <string name="help">Help</string>
+    <string name="help_title">Quick tips</string>
+    <string name="help_ab_range">A–B sets the range used for playback, processing and result export. Set both handles to the beginning and end to work with the whole file, or narrow it to a fragment.</string>
+    <string name="help_original_mode">Original plays the source audio without AI separation or live vocal reduction.</string>
+    <string name="help_ai_mode">AI separation can process the selected A–B fragment or the whole file. To extend an existing result, select an unprocessed area and tap Add fragment below that result’s chips. Newly processed audio takes priority where ranges overlap. Use + above the list to create an independent result.</string>
+    <string name="add_fragment">Add fragment</string>
+    <string name="add_fragment_range">Add fragment %1$s–%2$s</string>
 </resources>

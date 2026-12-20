@@ -33,10 +33,12 @@ data class AiQueueTask(
     val settingsKey: String,
     val overlapSeconds: Float,
     val windowSeconds: Int,
+    val threads: Int,
     val profileName: String,
     val clipStartMs: Int,
     val clipEndMs: Int,
     val sourceDurationMs: Int,
+    val combineWithProfileId: String? = null,
     val status: AiQueueStatus = AiQueueStatus.WAITING,
     val progress: Float = 0f,
     val downloadingModel: Boolean = false,
@@ -44,8 +46,10 @@ data class AiQueueTask(
     val downloadTotalBytes: Long = 66_762_795L,
     val waitingForNetwork: Boolean = false,
     val threadCount: Int = 0,
-    val previewMusicPath: String? = null,
-    val previewVocalsPath: String? = null,
+    val previewMusicPaths: List<String> = emptyList(),
+    val previewVocalsPaths: List<String> = emptyList(),
+    val previewMusicDurationsUs: List<Long> = emptyList(),
+    val previewVocalsDurationsUs: List<Long> = emptyList(),
     val previewDurationMs: Int = 0,
     val previewStartMs: Int = 0,
 )
@@ -77,6 +81,7 @@ internal object AiProcessingQueue {
         clipStartMs: Int,
         clipEndMs: Int,
         profileName: String,
+        combineWithProfileId: String? = null,
     ): String {
         val uri = sourceUri.toString()
         val existingTask = synchronized(stateLock) {
@@ -94,10 +99,12 @@ internal object AiProcessingQueue {
             settingsKey = AiVocalRemover.settingsKey(normalized),
             overlapSeconds = normalized.overlapSeconds,
             windowSeconds = normalized.windowSeconds,
+            threads = normalized.threads,
             profileName = profileName,
             clipStartMs = clipStartMs.coerceAtLeast(0),
             clipEndMs = clipEndMs.coerceAtLeast(clipStartMs + 1),
             sourceDurationMs = sourceDurationMs,
+            combineWithProfileId = combineWithProfileId,
         )
         synchronized(stateLock) {
             mutableTasks.value = mutableTasks.value + task
@@ -142,8 +149,10 @@ internal object AiProcessingQueue {
                         onPreviewAvailable = { preview ->
                             update(id) {
                                 it.copy(
-                                    previewMusicPath = preview.music.absolutePath,
-                                    previewVocalsPath = preview.vocals.absolutePath,
+                                    previewMusicPaths = preview.musicSegments.map { it.absolutePath },
+                                    previewVocalsPaths = preview.vocalsSegments.map { it.absolutePath },
+                                    previewMusicDurationsUs = preview.musicSegmentDurationsUs,
+                                    previewVocalsDurationsUs = preview.vocalsSegmentDurationsUs,
                                     previewDurationMs = preview.durationMs,
                                     previewStartMs = preview.startMs,
                                 )
@@ -162,8 +171,8 @@ internal object AiProcessingQueue {
                     } else {
                         0L
                     }
-                    if (elapsedMs > 0L && sourceDurationMs > 0) {
-                        withContext(Dispatchers.IO) {
+                    withContext(Dispatchers.IO) {
+                        if (elapsedMs > 0L && sourceDurationMs > 0) {
                             AiVocalRemover.saveProcessingStats(
                                 context = appContext,
                                 sourceUri = sourceUri,
@@ -171,6 +180,18 @@ internal object AiProcessingQueue {
                                 elapsedMs = elapsedMs,
                                 sourceDurationMs = (task.clipEndMs - task.clipStartMs).coerceAtLeast(1),
                             )
+                        }
+                        task.combineWithProfileId?.let { baseProfileId ->
+                            check(
+                                AiVocalRemover.appendCachedVariant(
+                                    context = appContext,
+                                    sourceUri = sourceUri,
+                                    baseProfileId = baseProfileId,
+                                    addedProfileId = id,
+                                ),
+                            ) {
+                                "The new AI segment could not be added to the selected result."
+                            }
                         }
                     }
                 }

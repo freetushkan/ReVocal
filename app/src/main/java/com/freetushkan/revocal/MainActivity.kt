@@ -228,7 +228,7 @@ private fun ReVocalApp(
             context.packageName + ".fileprovider",
             apkFile,
         )
-        val installerIntent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+        val installerIntent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(apkUri, "application/vnd.android.package-archive")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             putExtra(Intent.EXTRA_RETURN_RESULT, true)

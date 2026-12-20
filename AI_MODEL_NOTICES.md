@@ -71,3 +71,9 @@ moderate RAM pressure or to one when Android reports critical memory pressure.
 
 The Sherpa-ONNX runtime is distributed under Apache-2.0. Model weights remain
 a separate asset with their own provenance and applicable terms.
+
+
+AI separation is available only on devices with at least 3 GiB of total physical RAM
+and that Android does not classify as low-RAM. On devices below this threshold or
+marked as low-RAM, the AI entry is hidden and the processing entry point rejects
+requests. The lightweight live center-channel suppression remains available.

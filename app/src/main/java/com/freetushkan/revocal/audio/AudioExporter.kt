@@ -181,6 +181,252 @@ object AudioExporter {
         }
     }
 
+
+    /**
+     * Joins compressed audio segments in order. Media3 reads each source sequentially
+     * and writes one AAC stream; the full track is never decoded into RAM.
+     * A single segment is copied unchanged to avoid another AAC encode.
+     */
+    suspend fun concatenateAudioFiles(
+        context: Context,
+        inputFiles: List<File>,
+        outputFile: File,
+        preferredBitrate: Int = AI_MIX_BITRATE,
+    ): File {
+        require(inputFiles.isNotEmpty()) { "At least one audio segment is required." }
+        require(inputFiles.all { it.isFile && it.length() > 0L }) {
+            "One or more compressed audio segments are missing or empty."
+        }
+        outputFile.parentFile?.mkdirs()
+        outputFile.delete()
+
+        if (inputFiles.size == 1) {
+            inputFiles.single().copyTo(outputFile, overwrite = true)
+            return outputFile
+        }
+
+        val items = inputFiles.map { file ->
+            EditedMediaItem.Builder(
+                MediaItem.Builder().setUri(Uri.fromFile(file)).build(),
+            )
+                .setRemoveVideo(true)
+                .build()
+        }
+        val sequence = EditedMediaItemSequence.withAudioFrom(items)
+        val composition = Composition.Builder(listOf(sequence)).build()
+        val encoderFactory = DefaultEncoderFactory.Builder(context)
+            .setRequestedAudioEncoderSettings(
+                AudioEncoderSettings.Builder()
+                    .setBitrate(preferredBitrate.coerceIn(32_000, 320_000))
+                    .build(),
+            )
+            .build()
+
+        try {
+            return suspendCancellableCoroutine { continuation ->
+                val transformer = Transformer.Builder(context)
+                    .setAudioMimeType(MimeTypes.AUDIO_AAC)
+                    .setEncoderFactory(encoderFactory)
+                    .setMuxerFactory(DefaultMuxer.Factory())
+                    .addListener(object : Transformer.Listener {
+                        override fun onCompleted(
+                            composition: Composition,
+                            exportResult: ExportResult,
+                        ) {
+                            if (continuation.isActive) {
+                                if (outputFile.isFile && outputFile.length() > MIN_AI_MIX_SIZE_BYTES) {
+                                    continuation.resume(outputFile)
+                                } else {
+                                    continuation.resumeWithException(
+                                        IllegalStateException("The concatenated audio file is empty."),
+                                    )
+                                }
+                            } else {
+                                outputFile.delete()
+                            }
+                        }
+
+                        override fun onError(
+                            composition: Composition,
+                            exportResult: ExportResult,
+                            exportException: ExportException,
+                        ) {
+                            if (continuation.isActive) {
+                                continuation.resumeWithException(exportException)
+                            }
+                        }
+                    })
+                    .build()
+
+                continuation.invokeOnCancellation {
+                    runCatching { transformer.cancel() }
+                    outputFile.delete()
+                }
+                transformer.start(composition, outputFile.absolutePath)
+            }
+        } catch (error: Exception) {
+            outputFile.delete()
+            throw error
+        }
+    }
+
+    /**
+     * Exports a selected source-timeline range. Every unprocessed gap uses the
+     * original audio; processed intervals substitute their aligned AI music/vocal stems.
+     */
+    internal suspend fun exportCompositeAiMixToFile(
+        context: Context,
+        sourceUri: Uri,
+        sourceDurationMs: Int,
+        processedSegments: List<AiProcessedSegment>,
+        musicGain: Float,
+        vocalsGain: Float,
+        pitchHalves: Int,
+        outputDirectory: File,
+        clipStartMs: Int,
+        clipEndMs: Int,
+    ): File {
+        require(sourceDurationMs > 0) { "The source track duration must be positive." }
+        val exportStart = clipStartMs.coerceIn(0, sourceDurationMs - 1)
+        val exportEnd = clipEndMs.coerceIn(exportStart + 1, sourceDurationMs)
+        outputDirectory.mkdirs()
+        val outputFile = File.createTempFile("ReVocal_AI_Composite_", ".m4a", outputDirectory)
+        val pitch = 2f.pow(pitchHalves.coerceIn(-24, 24) / 24f)
+
+        fun createItem(
+            uri: Uri,
+            sourceStartMs: Int,
+            sourceEndMs: Int,
+            mediaDurationMs: Int,
+            gain: Float,
+        ): EditedMediaItem {
+            require(sourceEndMs > sourceStartMs)
+            require(mediaDurationMs > 0 && sourceEndMs <= mediaDurationMs) {
+                "AI composition clipping range exceeds its source media duration."
+            }
+            // setDurationUs describes the untrimmed input; clipping positions below
+            // are offsets from the beginning of that same source file.
+            val mediaDurationUs = mediaDurationMs.toLong() * 1_000L
+            val mediaItem = MediaItem.Builder()
+                .setUri(uri)
+                .setClippingConfiguration(
+                    MediaItem.ClippingConfiguration.Builder()
+                        .setStartPositionMs(sourceStartMs.toLong())
+                        .setEndPositionMs(sourceEndMs.toLong())
+                        .build(),
+                )
+                .build()
+            val gainProcessor = GainProcessor(
+                DefaultGainProvider.Builder(gain.coerceIn(0f, 1f)).build(),
+            )
+            val pitchProcessor = SonicAudioProcessor().apply {
+                setSpeed(1f)
+                setPitch(pitch)
+            }
+            return EditedMediaItem.Builder(mediaItem)
+                .setRemoveVideo(true)
+                .setEffects(Effects(listOf(gainProcessor, pitchProcessor), emptyList()))
+                .setDurationUs(mediaDurationUs)
+                .build()
+        }
+
+        val ordered = processedSegments.sortedBy { it.rangeStartMs }
+        var cursorMs = exportStart
+        val musicItems = mutableListOf<EditedMediaItem>()
+        val vocalsItems = mutableListOf<EditedMediaItem>()
+        ordered.forEach { segment ->
+            val start = maxOf(exportStart, segment.rangeStartMs)
+            val end = minOf(exportEnd, segment.rangeEndMs)
+            if (end <= start) return@forEach
+            if (start < cursorMs) {
+                throw IllegalArgumentException("AI processed intervals must not overlap.")
+            }
+            if (start > cursorMs) {
+                musicItems += createItem(sourceUri, cursorMs, start, sourceDurationMs, 1f)
+                vocalsItems += createItem(sourceUri, cursorMs, start, sourceDurationMs, 0f)
+            }
+            val localStart = start - segment.sourceStartMs
+            val localEnd = end - segment.sourceStartMs
+            val musicUri = Uri.fromFile(segment.files.music)
+            val vocalsUri = Uri.fromFile(segment.files.vocals)
+            musicItems += createItem(
+                musicUri, localStart, localEnd,
+                segment.sourceEndMs - segment.sourceStartMs, musicGain,
+            )
+            vocalsItems += createItem(
+                vocalsUri, localStart, localEnd,
+                segment.sourceEndMs - segment.sourceStartMs, vocalsGain,
+            )
+            cursorMs = end
+        }
+        if (cursorMs < exportEnd) {
+            musicItems += createItem(sourceUri, cursorMs, exportEnd, sourceDurationMs, 1f)
+            vocalsItems += createItem(sourceUri, cursorMs, exportEnd, sourceDurationMs, 0f)
+        }
+        if (musicItems.isEmpty()) {
+            musicItems += createItem(sourceUri, exportStart, exportEnd, sourceDurationMs, 1f)
+            vocalsItems += createItem(sourceUri, exportStart, exportEnd, sourceDurationMs, 0f)
+        }
+
+        val composition = Composition.Builder(
+            listOf(
+                EditedMediaItemSequence.withAudioFrom(musicItems),
+                EditedMediaItemSequence.withAudioFrom(vocalsItems),
+            ),
+        ).build()
+        val encoderFactory = DefaultEncoderFactory.Builder(context)
+            .setRequestedAudioEncoderSettings(
+                AudioEncoderSettings.Builder().setBitrate(AI_MIX_BITRATE).build(),
+            )
+            .build()
+
+        try {
+            return suspendCancellableCoroutine { continuation ->
+                val transformer = Transformer.Builder(context)
+                    .setAudioMimeType(MimeTypes.AUDIO_AAC)
+                    .setEncoderFactory(encoderFactory)
+                    .setMuxerFactory(DefaultMuxer.Factory())
+                    .addListener(object : Transformer.Listener {
+                        override fun onCompleted(
+                            composition: Composition,
+                            exportResult: ExportResult,
+                        ) {
+                            if (continuation.isActive) {
+                                if (outputFile.isFile && outputFile.length() > MIN_AI_MIX_SIZE_BYTES) {
+                                    continuation.resume(outputFile)
+                                } else {
+                                    continuation.resumeWithException(
+                                        IllegalStateException("The composite AI export is empty."),
+                                    )
+                                }
+                            } else {
+                                outputFile.delete()
+                            }
+                        }
+
+                        override fun onError(
+                            composition: Composition,
+                            exportResult: ExportResult,
+                            exportException: ExportException,
+                        ) {
+                            if (continuation.isActive) {
+                                continuation.resumeWithException(exportException)
+                            }
+                        }
+                    })
+                    .build()
+                continuation.invokeOnCancellation {
+                    runCatching { transformer.cancel() }
+                    outputFile.delete()
+                }
+                transformer.start(composition, outputFile.absolutePath)
+            }
+        } catch (error: Exception) {
+            outputFile.delete()
+            throw error
+        }
+    }
+
     /**
      * Mixes the cached AI music and vocal stems into one M4A file.
      *

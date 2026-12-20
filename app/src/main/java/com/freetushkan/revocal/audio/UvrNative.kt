@@ -1,6 +1,7 @@
 package com.freetushkan.revocal.audio
 
 import android.os.Build
+import com.freetushkan.revocal.util.AppLogger
 
 /** Progress callback from an internal UVR window; true requests cancellation. */
 internal fun interface NativeProgressListener {
@@ -52,7 +53,12 @@ object UvrNative {
             )
         }
         ensureLoaded()
-        return nativeCreate(modelPath, nativeLibraryDir, numThreads)
+        AppLogger.aiAttempt(
+            "UvrNative.nativeCreate ENTER: threads=$numThreads provider=NNAPI (CPU fallback)",
+        )
+        val result = nativeCreate(modelPath, nativeLibraryDir, numThreads)
+        AppLogger.aiAttempt("UvrNative.nativeCreate RETURN: handleValid=${result != 0L}")
+        return result
     }
 
     internal fun process(
@@ -63,13 +69,21 @@ object UvrNative {
         onProgress: (Float) -> Boolean,
     ): NativeSeparationResult {
         ensureLoaded()
-        return nativeProcess(
+        val progressListener = NativeProgressListener(onProgress)
+        AppLogger.aiAttempt(
+            "UvrNative.nativeProcess ENTER: samples=${left.size} sampleRate=$sampleRate callbackEnabled=true",
+        )
+        val result = nativeProcess(
             handle,
             sampleRate,
             left,
             right,
-            NativeProgressListener(onProgress),
+            progressListener,
         )
+        AppLogger.aiAttempt(
+            "UvrNative.nativeProcess RETURN: samples=${result.vocalsLeft.size} outputRate=${result.sampleRate}",
+        )
+        return result
     }
 
     fun destroy(handle: Long) {

@@ -9,3 +9,7 @@
 -keepclassmembers class * implements com.freetushkan.revocal.audio.NativeProgressListener {
     public boolean onProgress(float);
 }
+
+# Preserve useful source locations in minified release crash traces.
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile

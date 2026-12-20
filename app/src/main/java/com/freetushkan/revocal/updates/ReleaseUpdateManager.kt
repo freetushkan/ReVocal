@@ -1,6 +1,7 @@
 package com.freetushkan.revocal.updates
 
 import android.content.Context
+import androidx.core.content.pm.PackageInfoCompat
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
@@ -379,7 +380,9 @@ object ReleaseUpdateManager {
         val archiveVersion = archiveInfo.versionName
         if (!archiveVersion.isNullOrBlank() && compareVersions(archiveVersion, update.version) != 0) return false
         val installedInfo = context.packageManager.getPackageInfo(context.packageName, 0)
-        if (archiveInfo.versionCode < installedInfo.versionCode) return false
+        if (PackageInfoCompat.getLongVersionCode(archiveInfo) <
+            PackageInfoCompat.getLongVersionCode(installedInfo)
+        ) return false
         return true
     }
 

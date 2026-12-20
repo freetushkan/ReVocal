@@ -245,6 +245,9 @@ Java_com_freetushkan_revocal_audio_UvrNative_nativeProcess(
 
     const float* channels[] = {left.data(), right.data()};
     const SourceSeparationOutput* output = nullptr;
+    LOGI("nativeProcess ENTER: sampleRate=%d frames=%d callback=%s",
+        sampleRate, static_cast<int32_t>(leftSize),
+        progressListener == nullptr ? "disabled" : "enabled");
     jclass listenerClass = nullptr;
     ProgressContext progressContext{env, progressListener, nullptr};
 
@@ -267,6 +270,7 @@ Java_com_freetushkan_revocal_audio_UvrNative_nativeProcess(
                 engine->handle, channels, 2, static_cast<int32_t>(leftSize),
                 static_cast<int32_t>(sampleRate));
         }
+        LOGI("nativeProcess RETURN: output=%s", output == nullptr ? "null" : "non-null");
     } catch (const std::bad_alloc&) {
         if (listenerClass != nullptr) env->DeleteLocalRef(listenerClass);
         ThrowOutOfMemory(env, "The AI engine ran out of memory while processing this audio block.");

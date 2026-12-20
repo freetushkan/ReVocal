@@ -38,7 +38,11 @@
     <string name="faster">Быстрее</string>
     <string name="more_overlap">Больше контекста</string>
     <string name="processing_window">Размер окна обработки</string>
-    <string name="overlap_explanation">Небольшое перекрытие уменьшает повторные вычисления. Увеличивайте его, только если слышны швы между фрагментами. Размер окна приложения — %1$d–%2$d секунд; внутреннее окно модели 15 секунд не меняется.</string>
+    <string name="ai_thread_count">Число потоков AI-модели</string>
+    <string name="ai_threads_auto">Авто</string>
+    <string name="ai_threads_explanation">В режиме «Авто» число потоков выбирается по доступной памяти. Ручной режим задаёт число потоков для AI-модели.</string>
+    <string name="overlap_explanation">Перекрытие добавляет контекст на стыках соседних блоков; оно увеличивает время обработки.</string>
+    <string name="new_ai_result">Создать новый AI-результат</string>
     <string name="saved_profiles">Результаты</string>
     <string name="saved_profiles_count">Результаты · %1$d</string>
     <string name="profile_picker_hint">Выберите результат обработки.</string>
@@ -49,24 +53,28 @@
     <string name="estimated_remaining">Осталось примерно: %1$s</string>
     <string name="estimated_remaining_with_threads">Осталось примерно: %1$s (потоков: %2$d)</string>
     <string name="result_ready">Результат готов. Настройте уровни дорожек, сохраните его или отправьте.</string>
-    <string name="nothing_starts_automatically">Обработка не запускается автоматически. Нажмите кнопку, когда будете готовы.</string>
     <string name="preview_ready">Готово к прослушиванию: %1$s</string>
     <string name="restart_preview">С начала</string>
     <string name="listen">Слушать</string>
     <string name="canceling">Отменяем…</string>
     <string name="cancel_ai">Отмена</string>
-    <string name="load_saved_result">Открыть сохранённый результат</string>
     <string name="processing_profile">Обработка · %1$s с · окно %2$d с</string>
     <string name="open_ready_result">Открыть готовый результат</string>
     <string name="start_ai_processing">Начать AI-обработку</string>
+    <string name="process_fragment">Обработать фрагмент</string>
+    <string name="delete_processed_segment_title">Удалить обработанный фрагмент?</string>
+    <string name="delete_processed_segment_message">Удалить диапазон %1$s из этого результата? Остальные фрагменты останутся.</string>
+    <string name="processed_segment_deleted">Обработанный фрагмент удалён.</string>
+    <string name="select_result_to_append">Сначала выберите сохранённый результат для добавления фрагмента.</string>
+    <string name="ab_range">A-B</string>
     <string name="advanced_settings">Расширенные настройки</string>
     <string name="hide_advanced_settings">Скрыть настройки</string>
     <string name="live_vocal_reduction">Быстрое подавление вокала</string>
-    <string name="fast_stereo_cancellation_note">Гашение стерео-центра в режиме реального времени; AI-анализ разделяет музыку и вокал намного медленне, но даёт более чистый результат.</string>
+    <string name="fast_stereo_cancellation_note">Подавляет центральную составляющую преимущественно в диапазоне 120 Гц–7 кГц. Бас, верхние частоты и боковые стереоинструменты по возможности сохраняются. Центральные инструменты могут ослабляться. Качество результата значительно ниже режима AI-анализа, доступного для устройств с ОЗУ от 6 Gb.</string>
     <string name="ai_stem_levels">Уровни AI-дорожек</string>
     <string name="music">Музыка</string>
     <string name="vocals">Вокал</string>
-    <string name="stems_aligned_note">Дорожки воспроизводятся синхронно. Установите 0%, чтобы отключить одну из них.</string>
+    <string name="stems_aligned_note">Дорожки разделённого вокала и музыки воспроизводятся синхронно, с возможностью регуоировки громкости. Установите 0%, чтобы отключить одну из них.</string>
     <string name="save">Сохранить</string>
     <string name="share">Поделиться</string>
     <string name="exporting">Сохраняем…</string>
@@ -153,6 +161,11 @@
     <string name="export_log">Выгрузить лог</string>
     <string name="log_exported">Лог сохранён</string>
     <string name="log_export_failed">Не удалось выгрузить диагностический лог.</string>
+    <string name="clear_all_logs">Очистить все логи</string>
+    <string name="clear_logs_title">Очистить все логи?</string>
+    <string name="clear_logs_confirmation">Будут безвозвратно удалены текущий лог, сохранённые логи сеансов и трассировки ИИ. Аудиофайлы и результаты обработки не затрагиваются. История завершений процессов, которую хранит Android, может по-прежнему отображаться в новых отчётах.</string>
+    <string name="logs_cleared">Все диагностические логи удалены.</string>
+    <string name="logs_clear_failed">Не удалось удалить некоторые логи. Попробуйте ещё раз.</string>
     <string name="external_import">Импорт из других приложений</string>
     <string name="accept_shared_audio_files">Принимать аудиофайлы</string>
     <string name="accept_shared_audio_files_hint">Показывать ReVocal в меню отправки аудиофайлов</string>
@@ -181,8 +194,18 @@
     <string name="rename_result_title">Переименование результата</string>
     <string name="result_name">Название</string>
     <string name="result_range">A–B · %1$s – %2$s</string>
-    <string name="result_settings">Перекрытие %1$s с · окно %2$d с</string>
+    <string name="result_ranges">Обработано: %1$s</string>
+    <string name="result_settings">Перекрытие %1$s с · окно %2$d с · потоки: %3$s</string>
     <string name="ai_run_name">Запуск %1$d · %2$s</string>
     <string name="ai_not_enough_memory">Недостаточно памяти для обработки этого фрагмента. Сократите A–B или закройте другие приложения.</string>
     <string name="export_range_outside_result">Выбранный диапазон A–B не пересекается с этим AI-результатом.</string>
+
+    <!-- Player help menu -->
+    <string name="help">Помощь</string>
+    <string name="help_title">Краткие подсказки</string>
+    <string name="help_ab_range">A–B задаёт диапазон воспроизведения, обработки и экспорта результата. Растяните оба маркера от начала до конца, чтобы обработать весь файл, или сузьте диапазон до нужного фрагмента.</string>
+    <string name="help_original_mode">«Оригинал» воспроизводит исходный звук без AI-разделения и подавления вокала.</string>
+    <string name="help_ai_mode">AI-разделение может обработать выбранный фрагмент A–B или весь файл. Чтобы дополнить существующий результат, выберите ещё не обработанную область и нажмите «Добавить фрагмент» под чипами этого результата. При пересечении новая обработка получает приоритет. Кнопка «+» над списком создаёт отдельный результат.</string>
+    <string name="add_fragment">Добавить фрагмент</string>
+    <string name="add_fragment_range">Добавить фрагмент %1$s–%2$s</string>
 </resources>

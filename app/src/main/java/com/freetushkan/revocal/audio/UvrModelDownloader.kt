@@ -4,6 +4,7 @@ import android.app.DownloadManager
 import android.content.Context
 import android.net.Uri
 import android.os.Environment
+import com.freetushkan.revocal.util.AppLogger
 import java.io.File
 import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
@@ -27,6 +28,17 @@ internal object UvrModelDownloader {
     private const val KEY_DOWNLOAD_ID = "download_id"
     private const val KEY_DOWNLOAD_URL = "download_url"
     private const val POLL_INTERVAL_MS = 400L
+
+    // The pinned model is immutable. Verify it once per process, then reuse the
+    // successful checksum while its path, size and modification time stay unchanged.
+    @Volatile
+    private var verifiedModelPath: String? = null
+
+    @Volatile
+    private var verifiedModelLength: Long = -1L
+
+    @Volatile
+    private var verifiedModelLastModified: Long = -1L
 
     // Hugging Face mirror of the exact upstream file, pinned to an immutable revision.
     // The GitHub release remains available as a fallback.
@@ -74,18 +86,61 @@ internal object UvrModelDownloader {
         context: Context,
         onProgress: suspend (downloadedBytes: Long, totalBytes: Long, waitingForNetwork: Boolean) -> Unit,
     ): File = withContext(Dispatchers.IO) {
-        val modelDir = File(context.filesDir, "models").apply { mkdirs() }
+        AppLogger.aiAttempt(
+            "ensureModel entered: thread=" + Thread.currentThread().name,
+        )
+        val modelDir = File(context.filesDir, "models")
+        AppLogger.aiAttempt("ensureModel: preparing model directory")
+        if (!modelDir.exists() && !modelDir.mkdirs()) {
+            throw IllegalStateException("Could not create the AI model directory.")
+        }
         val destination = File(modelDir, MODEL_NAME)
         val installTemp = File(modelDir, "$MODEL_NAME.installing")
 
-        if (destination.isFile && destination.length() == MODEL_SIZE_BYTES &&
-            sha256(destination) == MODEL_SHA256
-        ) {
+        val modelExists = destination.isFile
+        val modelLength = if (modelExists) destination.length() else -1L
+        val modelModified = if (modelExists) destination.lastModified() else -1L
+        AppLogger.aiAttempt(
+            "ensureModel: model probe exists=" + modelExists +
+                " bytes=" + modelLength + " lastModified=" + modelModified,
+        )
+        val identityCached = modelExists &&
+            modelLength == MODEL_SIZE_BYTES &&
+            verifiedModelPath == destination.absolutePath &&
+            verifiedModelLength == modelLength &&
+            verifiedModelLastModified == modelModified
+        val modelChecksumValid = when {
+            !modelExists || modelLength != MODEL_SIZE_BYTES -> false
+            identityCached -> {
+                AppLogger.aiAttempt("ensureModel: SHA-256 skipped; this exact model file was verified in this process")
+                true
+            }
+            else -> {
+                AppLogger.aiAttempt("ensureModel: SHA-256 validation started")
+                val actualSha256 = sha256(destination)
+                val matches = actualSha256 == MODEL_SHA256
+                AppLogger.aiAttempt("ensureModel: SHA-256 validation finished; matches=" + matches)
+                if (matches) {
+                    verifiedModelPath = destination.absolutePath
+                    verifiedModelLength = modelLength
+                    verifiedModelLastModified = modelModified
+                }
+                matches
+            }
+        }
+
+        if (modelChecksumValid) {
+            AppLogger.aiAttempt("ensureModel: existing model accepted")
             cleanupCompletedTransfer(context)
+            AppLogger.aiAttempt("ensureModel: download-manager cleanup completed")
             onProgress(MODEL_SIZE_BYTES, MODEL_SIZE_BYTES, false)
             return@withContext destination
         }
 
+        AppLogger.aiAttempt("ensureModel: existing model absent or invalid; preparing download")
+        verifiedModelPath = null
+        verifiedModelLength = -1L
+        verifiedModelLastModified = -1L
         destination.delete()
         installTemp.delete()
 
@@ -162,6 +217,13 @@ internal object UvrModelDownloader {
                         installTemp.copyTo(destination, overwrite = true)
                         installTemp.delete()
                     }
+                    verifiedModelPath = destination.absolutePath
+                    verifiedModelLength = destination.length()
+                    verifiedModelLastModified = destination.lastModified()
+                    AppLogger.aiAttempt(
+                        "ensureModel: downloaded model installed and checksum identity cached; bytes=" +
+                            verifiedModelLength,
+                    )
                     manager.remove(downloadId)
                     clearDownload(prefs)
                     onProgress(MODEL_SIZE_BYTES, MODEL_SIZE_BYTES, false)
