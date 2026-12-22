@@ -1,5 +1,8 @@
 package com.freetushkan.revocal.ui.theme
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
@@ -8,8 +11,11 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 import com.freetushkan.revocal.data.AccentPalette
 import com.freetushkan.revocal.data.AppThemeMode
 
@@ -20,12 +26,28 @@ fun ReVocalTheme(
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
+    val activity = context.findActivity()
     val systemDarkTheme = isSystemInDarkTheme()
     val darkTheme = when (themeMode) {
         AppThemeMode.SYSTEM -> systemDarkTheme
         AppThemeMode.LIGHT -> false
         AppThemeMode.DARK -> true
     }
+    SideEffect {
+        activity?.window?.let { window ->
+            val insetsController = WindowCompat.getInsetsController(window, view)
+            insetsController.isAppearanceLightStatusBars = !darkTheme
+            insetsController.isAppearanceLightNavigationBars = !darkTheme
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                // Android 15 deprecates status-bar contrast enforcement; the platform
+                // now expects apps to provide the appropriate background behind its inset.
+                window.isNavigationBarContrastEnforced = false
+            }
+        }
+    }
+
     val colorScheme = if (accentPalette == AccentPalette.SYSTEM && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
     } else {
@@ -71,4 +93,10 @@ private fun presetColorScheme(palette: AccentPalette, darkTheme: Boolean) = if (
         primaryContainer = accent.copy(alpha = 0.14f), onPrimaryContainer = accent,
         error = Color(0xFFB3261E), outline = Color(0xFF79747E),
     )
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }

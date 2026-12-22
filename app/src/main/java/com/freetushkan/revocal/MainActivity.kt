@@ -38,6 +38,8 @@ import androidx.core.content.FileProvider
 import androidx.media3.common.util.UnstableApi
 import com.freetushkan.revocal.audio.AiProcessingQueue
 import com.freetushkan.revocal.audio.AiVocalRemover
+import com.freetushkan.revocal.audio.AudioExportSettings
+import com.freetushkan.revocal.audio.AudioExporter
 import com.freetushkan.revocal.data.AccentPalette
 import com.freetushkan.revocal.data.AppLanguage
 import com.freetushkan.revocal.data.AppThemeMode
@@ -45,6 +47,7 @@ import com.freetushkan.revocal.data.LocaleContext
 import com.freetushkan.revocal.data.FileHistory
 import com.freetushkan.revocal.data.AudioLibraryStorage
 import com.freetushkan.revocal.data.AudioImportException
+import com.freetushkan.revocal.data.AudioTags
 import com.freetushkan.revocal.data.Track
 import com.freetushkan.revocal.data.TrackSortOrder
 import com.freetushkan.revocal.ui.AppNotice
@@ -161,6 +164,15 @@ private fun ReVocalApp(
     }
     var acceptDirectAudioLinks by remember {
         mutableStateOf(preferences.getBoolean(KEY_ACCEPT_DIRECT_AUDIO_LINKS, true))
+    }
+    val supportsOpusExport = remember { AudioExporter.hasOpusEncoder() }
+    var exportSettings by remember {
+        mutableStateOf(AudioExportSettings.load(preferences, supportsOpusExport))
+    }
+    fun changeExportSettings(requested: AudioExportSettings) {
+        val normalized = requested.normalized(supportsOpusExport)
+        exportSettings = normalized
+        AudioExportSettings.save(preferences, normalized)
     }
     var historySortOrder by remember { mutableStateOf(history.currentSortOrder()) }
     var tracks by remember { mutableStateOf(history.all(historySortOrder)) }
@@ -515,6 +527,9 @@ private fun ReVocalApp(
                         onAccentChange = ::changeAccent,
                         themeMode = themeMode,
                         onThemeModeChange = ::changeTheme,
+                        exportSettings = exportSettings,
+                        supportsOpusExport = supportsOpusExport,
+                        onExportSettingsChange = ::changeExportSettings,
                         checkUpdatesOnStartup = checkUpdatesOnStartup,
                         onCheckUpdatesOnStartupChange = ::changeStartupUpdateCheck,
                         acceptSharedAudioFiles = acceptSharedAudioFiles,
@@ -577,6 +592,12 @@ private fun ReVocalApp(
                                 tracks = history.all(historySortOrder)
                                 context.getSharedPreferences("ai_profile_selection", Context.MODE_PRIVATE)
                                     .edit().remove("last-profile:$uri").apply()
+                                context.getSharedPreferences("track_playback_state", Context.MODE_PRIVATE)
+                                    .edit()
+                                    .remove("mode:$uri")
+                                    .remove("range-start:$uri")
+                                    .remove("range-end:$uri")
+                                    .apply()
                                 scope.launch(Dispatchers.IO) {
                                     AiVocalRemover.deleteCachedOutput(context, Uri.parse(uri))
                                 }
@@ -601,16 +622,23 @@ private fun ReVocalApp(
                         modifier = Modifier.fillMaxSize(),
                         visible = isVisible,
                         openAiTab = activeTrackOpenAi,
+                        exportSettings = exportSettings,
+                        initialTrackTags = track.tags,
+                        trackTagsEdited = track.tagsEdited,
                         onShowNotice = ::showAppNotice,
-                        onRenameTrack = { requestedName ->
+                        onRenameTrack = { requestedName, requestedTags ->
                             val safeName = normalizeRenamedTrackName(track.name, requestedName)
                             if (safeName.isNotBlank()) {
-                                val renamed = track.copy(name = safeName)
+                                val renamed = track.copy(
+                                    name = safeName,
+                                    tags = requestedTags,
+                                    tagsEdited = true,
+                                )
                                 history.update(renamed)
                                 tracks = history.all(historySortOrder)
                                 if (activeTrack?.uri == track.uri) activeTrack = renamed
                                 AiProcessingQueue.updateTitle(track.uri, safeName)
-                                AppLogger.i("Library", "Renamed library audio file to: $safeName")
+                                AppLogger.i("Library", "Updated audio name and optional tags: $safeName")
                             }
                         },
                         onBack = {

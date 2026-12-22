@@ -25,6 +25,17 @@ class FileHistory(context: Context) {
                     addedAt = o.optLong("addedAt"),
                     lastOpenedAt = o.optLong("lastOpenedAt", 0L),
                     internalFileName = o.optString("internalFileName").takeIf { it.isNotBlank() },
+                    tags = o.optJSONObject("tags")?.let { tag ->
+                        AudioTags(
+                            artist = tag.optString("artist"),
+                            title = tag.optString("title"),
+                            album = tag.optString("album"),
+                            trackNumber = tag.optString("trackNumber"),
+                            year = tag.optString("year"),
+                            genre = tag.optString("genre"),
+                        )
+                    } ?: AudioTags(),
+                    tagsEdited = o.optBoolean("tagsEdited", false),
                 ).takeIf { it.uri.isNotBlank() }
             }.sortedByDescending { track ->
                 when (sortOrder) {
@@ -92,6 +103,17 @@ class FileHistory(context: Context) {
                 .put("addedAt", t.addedAt)
                 .put("lastOpenedAt", t.lastOpenedAt)
             t.internalFileName?.let { item.put("internalFileName", it) }
+            item.put(
+                "tags",
+                JSONObject()
+                    .put("artist", t.tags.artist)
+                    .put("title", t.tags.title)
+                    .put("album", t.tags.album)
+                    .put("trackNumber", t.tags.trackNumber)
+                    .put("year", t.tags.year)
+                    .put("genre", t.tags.genre),
+            )
+            .put("tagsEdited", t.tagsEdited)
             arr.put(item)
         }
         prefs.edit().putString(KEY_TRACKS, arr.toString()).apply()

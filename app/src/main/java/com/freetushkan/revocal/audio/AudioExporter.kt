@@ -1,18 +1,21 @@
 package com.freetushkan.revocal.audio
 
 import android.content.Context
-import android.media.MediaCodecList
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.os.Handler
+import android.os.Looper
+import android.media.MediaCodecList
 import android.net.Uri
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.audio.ChannelMixingAudioProcessor
+import androidx.media3.common.audio.ChannelMixingMatrix
 import androidx.media3.common.audio.DefaultGainProvider
 import androidx.media3.common.audio.GainProcessor
 import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.muxer.AacMuxer
 import androidx.media3.muxer.FileOutputStreamSeekableMuxerOutput
 import androidx.media3.muxer.Muxer
 import androidx.media3.muxer.OggMuxer
@@ -26,12 +29,12 @@ import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import com.google.common.collect.ImmutableList
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.channels.Channels
-import java.util.Locale
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.Dispatchers
@@ -40,29 +43,20 @@ import kotlinx.coroutines.withContext
 import kotlin.math.pow
 
 /**
- * Exports the live player effects to a new file.
- *
- * WAV/AAC/M4A/MP4 keep their container where supported. MP3, FLAC and other inputs
- * fall back to Ogg/Opus when an Opus encoder is available, otherwise to M4A/AAC.
- * The requested output bitrate follows the source audio track's bitrate where available.
+ * Exports live processing and AI mixes using the user's shared export profile.
+ * Supported outputs are AAC in M4A, Opus in OGG (when the device encoder exists),
+ * and uncompressed 16-bit PCM in WAV. MP3 is accepted as input but not encoded.
  */
 @UnstableApi
 object AudioExporter {
 
     fun suggestedFileName(
         inputName: String,
-        useOggFallback: Boolean = hasOpusEncoder(),
+        settings: AudioExportSettings,
     ): String {
         val dot = inputName.lastIndexOf('.')
         val baseName = if (dot > 0) inputName.substring(0, dot) else inputName.ifBlank { "Audio" }
-        val extension = if (dot > 0 && dot < inputName.lastIndex) {
-            inputName.substring(dot + 1).lowercase(Locale.ROOT)
-        } else {
-            ""
-        }
-
-        val profile = profileFor(extension, useOggFallback)
-        return baseName + "_processed." + profile.extension
+        return baseName + "_processed." + settings.format.extension
     }
 
     fun hasOpusEncoder(): Boolean = runCatching {
@@ -81,20 +75,31 @@ object AudioExporter {
         pitchHalves: Int,
         bitrateSourceUri: Uri = sourceUri,
         preferredBitrate: Int? = null,
+        exportSettings: AudioExportSettings? = null,
         clipStartMs: Int = 0,
         clipEndMs: Int? = null,
+        onProgress: ((Float) -> Unit)? = null,
     ): File {
-        val opusAvailable = hasOpusEncoder()
-        val sourceExtension = inputName.substringAfterLast('.', "").lowercase(Locale.ROOT)
-        val profile = profileFor(sourceExtension, opusAvailable)
-        val sourceBitrate = withContext(Dispatchers.IO) {
-            readSourceBitrate(context, bitrateSourceUri)
+        val settings = (exportSettings ?: AudioExportSettings()).normalized(hasOpusEncoder())
+        val profile = profileFor(settings.format)
+        val sourceBitrate = if (exportSettings == null && preferredBitrate == null) {
+            withContext(Dispatchers.IO) { readSourceBitrate(context, bitrateSourceUri) }
+        } else {
+            0
         }
-        val targetBitrate = (preferredBitrate?.takeIf { it > 0 } ?: sourceBitrate)
-            .coerceIn(profile.minimumBitrate, profile.maximumBitrate)
+        val targetBitrate = (
+            preferredBitrate?.takeIf { it > 0 }
+                ?: sourceBitrate.takeIf { it > 0 }
+                ?: settings.bitrateKbps * 1_000
+            ).coerceIn(profile.minimumBitrate, profile.maximumBitrate)
 
+        val outputPrefix = inputName.substringBeforeLast('.', inputName)
+            .filter { it.isLetterOrDigit() }
+            .take(12)
+            .ifBlank { "audio" }
+            .padEnd(3, '_') + "_"
         val outputFile = File.createTempFile(
-            "revocal_export_",
+            outputPrefix,
             "." + profile.extension,
             context.cacheDir,
         )
@@ -102,9 +107,11 @@ object AudioExporter {
         val centerProcessor = CenterChannelAudioProcessor().apply {
             setIntensity(intensity)
         }
+        val channelMixingProcessor = createChannelMixingProcessor(settings.channelCount)
         val sonicProcessor = SonicAudioProcessor().apply {
             setSpeed(1f)
             setPitch(2f.pow(pitchHalves.coerceIn(-24, 24) / 24f))
+            setOutputSampleRateHz(settings.sampleRateHz)
         }
         val clippedSource = MediaItem.Builder()
             .setUri(sourceUri)
@@ -121,19 +128,15 @@ object AudioExporter {
             .build()
         val editedMediaItem = EditedMediaItem.Builder(clippedSource)
             .setRemoveVideo(true)
-            .setEffects(Effects(listOf(centerProcessor, sonicProcessor), emptyList()))
+            .setEffects(Effects(listOf(centerProcessor, channelMixingProcessor, sonicProcessor), emptyList()))
             .build()
 
-        val encoderFactory = DefaultEncoderFactory.Builder(context)
-            .setRequestedAudioEncoderSettings(
-                AudioEncoderSettings.Builder()
-                    .setBitrate(targetBitrate)
-                    .build(),
-            )
-            .build()
+        val encoderFactory = createEncoderFactory(context, profile, targetBitrate)
 
         try {
             return suspendCancellableCoroutine { continuation ->
+                val progressHandler = Handler(Looper.getMainLooper())
+                var progressPoller: Runnable? = null
                 val transformer = Transformer.Builder(context)
                     .setAudioMimeType(profile.audioMimeType)
                     .setEncoderFactory(encoderFactory)
@@ -143,7 +146,9 @@ object AudioExporter {
                             composition: androidx.media3.transformer.Composition,
                             exportResult: ExportResult,
                         ) {
+                            progressPoller?.let(progressHandler::removeCallbacks)
                             if (continuation.isActive) {
+                                onProgress?.invoke(1f)
                                 if (outputFile.exists() && outputFile.length() > 0L) {
                                     continuation.resume(outputFile)
                                 } else {
@@ -161,19 +166,25 @@ object AudioExporter {
                             exportResult: ExportResult,
                             exportException: ExportException,
                         ) {
+                            progressPoller?.let(progressHandler::removeCallbacks)
                             if (continuation.isActive) {
                                 continuation.resumeWithException(exportException)
                             }
                         }
                     })
                     .build()
+                progressPoller = onProgress?.let {
+                    createProgressPoller(transformer, progressHandler, it)
+                }
 
                 continuation.invokeOnCancellation {
+                    progressPoller?.let(progressHandler::removeCallbacks)
                     runCatching { transformer.cancel() }
                     outputFile.delete()
                 }
 
                 transformer.start(editedMediaItem, outputFile.absolutePath)
+                progressPoller?.let(progressHandler::post)
             }
         } catch (error: Exception) {
             outputFile.delete()
@@ -181,6 +192,25 @@ object AudioExporter {
         }
     }
 
+
+    private fun createProgressPoller(
+        transformer: Transformer,
+        handler: Handler,
+        onProgress: (Float) -> Unit,
+    ): Runnable {
+        val holder = ProgressHolder()
+        return object : Runnable {
+            override fun run() {
+                val state = transformer.getProgress(holder)
+                if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
+                    onProgress(holder.progress.coerceIn(0, 100) / 100f)
+                    handler.postDelayed(this, 250L)
+                } else if (state == Transformer.PROGRESS_STATE_WAITING_FOR_AVAILABILITY) {
+                    handler.postDelayed(this, 250L)
+                }
+            }
+        }
+    }
 
     /**
      * Joins compressed audio segments in order. Media3 reads each source sequentially
@@ -192,6 +222,7 @@ object AudioExporter {
         inputFiles: List<File>,
         outputFile: File,
         preferredBitrate: Int = AI_MIX_BITRATE,
+        onProgress: ((Float) -> Unit)? = null,
     ): File {
         require(inputFiles.isNotEmpty()) { "At least one audio segment is required." }
         require(inputFiles.all { it.isFile && it.length() > 0L }) {
@@ -202,6 +233,7 @@ object AudioExporter {
 
         if (inputFiles.size == 1) {
             inputFiles.single().copyTo(outputFile, overwrite = true)
+            onProgress?.invoke(1f)
             return outputFile
         }
 
@@ -224,6 +256,8 @@ object AudioExporter {
 
         try {
             return suspendCancellableCoroutine { continuation ->
+                val progressHandler = Handler(Looper.getMainLooper())
+                var progressPoller: Runnable? = null
                 val transformer = Transformer.Builder(context)
                     .setAudioMimeType(MimeTypes.AUDIO_AAC)
                     .setEncoderFactory(encoderFactory)
@@ -233,7 +267,9 @@ object AudioExporter {
                             composition: Composition,
                             exportResult: ExportResult,
                         ) {
+                            progressPoller?.let(progressHandler::removeCallbacks)
                             if (continuation.isActive) {
+                                onProgress?.invoke(1f)
                                 if (outputFile.isFile && outputFile.length() > MIN_AI_MIX_SIZE_BYTES) {
                                     continuation.resume(outputFile)
                                 } else {
@@ -251,18 +287,24 @@ object AudioExporter {
                             exportResult: ExportResult,
                             exportException: ExportException,
                         ) {
+                            progressPoller?.let(progressHandler::removeCallbacks)
                             if (continuation.isActive) {
                                 continuation.resumeWithException(exportException)
                             }
                         }
                     })
                     .build()
+                progressPoller = onProgress?.let {
+                    createProgressPoller(transformer, progressHandler, it)
+                }
 
                 continuation.invokeOnCancellation {
+                    progressPoller?.let(progressHandler::removeCallbacks)
                     runCatching { transformer.cancel() }
                     outputFile.delete()
                 }
                 transformer.start(composition, outputFile.absolutePath)
+                progressPoller?.let(progressHandler::post)
             }
         } catch (error: Exception) {
             outputFile.delete()
@@ -285,12 +327,15 @@ object AudioExporter {
         outputDirectory: File,
         clipStartMs: Int,
         clipEndMs: Int,
+        exportSettings: AudioExportSettings,
     ): File {
         require(sourceDurationMs > 0) { "The source track duration must be positive." }
+        val settings = exportSettings.normalized(hasOpusEncoder())
+        val profile = profileFor(settings.format)
         val exportStart = clipStartMs.coerceIn(0, sourceDurationMs - 1)
         val exportEnd = clipEndMs.coerceIn(exportStart + 1, sourceDurationMs)
         outputDirectory.mkdirs()
-        val outputFile = File.createTempFile("ReVocal_AI_Composite_", ".m4a", outputDirectory)
+        val outputFile = File.createTempFile("ReVocal_AI_Composite_", "." + profile.extension, outputDirectory)
         val pitch = 2f.pow(pitchHalves.coerceIn(-24, 24) / 24f)
 
         fun createItem(
@@ -319,13 +364,15 @@ object AudioExporter {
             val gainProcessor = GainProcessor(
                 DefaultGainProvider.Builder(gain.coerceIn(0f, 1f)).build(),
             )
+            val channelMixingProcessor = createChannelMixingProcessor(settings.channelCount)
             val pitchProcessor = SonicAudioProcessor().apply {
                 setSpeed(1f)
                 setPitch(pitch)
+                setOutputSampleRateHz(settings.sampleRateHz)
             }
             return EditedMediaItem.Builder(mediaItem)
                 .setRemoveVideo(true)
-                .setEffects(Effects(listOf(gainProcessor, pitchProcessor), emptyList()))
+                .setEffects(Effects(listOf(gainProcessor, channelMixingProcessor, pitchProcessor), emptyList()))
                 .setDurationUs(mediaDurationUs)
                 .build()
         }
@@ -374,18 +421,14 @@ object AudioExporter {
                 EditedMediaItemSequence.withAudioFrom(vocalsItems),
             ),
         ).build()
-        val encoderFactory = DefaultEncoderFactory.Builder(context)
-            .setRequestedAudioEncoderSettings(
-                AudioEncoderSettings.Builder().setBitrate(AI_MIX_BITRATE).build(),
-            )
-            .build()
+        val encoderFactory = createEncoderFactory(context, profile, settings.bitrateKbps * 1_000)
 
         try {
             return suspendCancellableCoroutine { continuation ->
                 val transformer = Transformer.Builder(context)
-                    .setAudioMimeType(MimeTypes.AUDIO_AAC)
+                    .setAudioMimeType(profile.audioMimeType)
                     .setEncoderFactory(encoderFactory)
-                    .setMuxerFactory(DefaultMuxer.Factory())
+                    .setMuxerFactory(profile.muxerFactory)
                     .addListener(object : Transformer.Listener {
                         override fun onCompleted(
                             composition: Composition,
@@ -551,34 +594,24 @@ object AudioExporter {
         var bitrate = 0
         var durationUs = 0L
         var hasVideoTrack = false
-
         try {
             extractor.setDataSource(context, uri, null)
             for (index in 0 until extractor.trackCount) {
                 val format = extractor.getTrackFormat(index)
                 val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
-                if (mime.startsWith("video/")) {
-                    hasVideoTrack = true
-                }
+                if (mime.startsWith("video/")) hasVideoTrack = true
                 if (mime.startsWith("audio/")) {
-                    if (format.containsKey(MediaFormat.KEY_BIT_RATE)) {
-                        bitrate = format.getInteger(MediaFormat.KEY_BIT_RATE)
-                    }
-                    if (format.containsKey(MediaFormat.KEY_DURATION)) {
-                        durationUs = format.getLong(MediaFormat.KEY_DURATION)
-                    }
+                    if (format.containsKey(MediaFormat.KEY_BIT_RATE)) bitrate = format.getInteger(MediaFormat.KEY_BIT_RATE)
+                    if (format.containsKey(MediaFormat.KEY_DURATION)) durationUs = format.getLong(MediaFormat.KEY_DURATION)
                     break
                 }
             }
         } catch (_: Exception) {
-            // Some document providers do not expose enough metadata; use a sensible default.
+            // Fall back to the configured bitrate when source metadata is unavailable.
         } finally {
             runCatching { extractor.release() }
         }
-
         if (bitrate > 0) return bitrate
-
-        // Estimate audio-only files from their size and duration when the container has no video.
         if (!hasVideoTrack && durationUs > 0L) {
             val size = runCatching {
                 context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length }
@@ -588,48 +621,53 @@ object AudioExporter {
                 if (estimate > 0L) return estimate.toInt()
             }
         }
-
-        return DEFAULT_BITRATE
+        return 160_000
     }
 
-    private fun profileFor(extension: String, useOggFallback: Boolean): ExportProfile =
-        when (extension) {
-            "wav" -> ExportProfile(
-                extension = "wav",
-                audioMimeType = MimeTypes.AUDIO_RAW,
-                muxerFactory = WavMuxerFactory(),
-                minimumBitrate = 32_000,
-                maximumBitrate = 320_000,
+    private fun profileFor(format: AudioExportFormat): ExportProfile = when (format) {
+        AudioExportFormat.AAC_M4A -> ExportProfile(
+            extension = format.extension,
+            audioMimeType = MimeTypes.AUDIO_AAC,
+            muxerFactory = DefaultMuxer.Factory(),
+            minimumBitrate = 32_000,
+            maximumBitrate = 320_000,
+        )
+        AudioExportFormat.OPUS_OGG -> ExportProfile(
+            extension = format.extension,
+            audioMimeType = MimeTypes.AUDIO_OPUS,
+            muxerFactory = OggOpusMuxerFactory(),
+            minimumBitrate = 24_000,
+            maximumBitrate = 256_000,
+        )
+        AudioExportFormat.PCM_WAV -> ExportProfile(
+            extension = format.extension,
+            audioMimeType = MimeTypes.AUDIO_RAW,
+            muxerFactory = WavMuxerFactory(),
+            minimumBitrate = 32_000,
+            maximumBitrate = 320_000,
+        )
+    }
+
+    private fun createEncoderFactory(
+        context: Context,
+        profile: ExportProfile,
+        bitrate: Int,
+    ): DefaultEncoderFactory {
+        val builder = DefaultEncoderFactory.Builder(context)
+        if (profile.audioMimeType != MimeTypes.AUDIO_RAW) {
+            builder.setRequestedAudioEncoderSettings(
+                AudioEncoderSettings.Builder().setBitrate(bitrate).build(),
             )
-            "aac" -> ExportProfile(
-                extension = "aac",
-                audioMimeType = MimeTypes.AUDIO_AAC,
-                muxerFactory = AacMuxerFactory(),
-                minimumBitrate = 32_000,
-                maximumBitrate = 320_000,
-            )
-            "m4a", "mp4" -> ExportProfile(
-                extension = extension,
-                audioMimeType = MimeTypes.AUDIO_AAC,
-                muxerFactory = DefaultMuxer.Factory(),
-                minimumBitrate = 32_000,
-                maximumBitrate = 320_000,
-            )
-            else -> if (useOggFallback) {
-                ExportProfile(
-                    extension = "ogg",
-                    audioMimeType = MimeTypes.AUDIO_OPUS,
-                    muxerFactory = OggOpusMuxerFactory(),
-                    minimumBitrate = 24_000,
-                    maximumBitrate = 256_000,
-                )
-            } else {
-                ExportProfile(
-                    extension = "m4a",
-                    audioMimeType = MimeTypes.AUDIO_AAC,
-                    muxerFactory = DefaultMuxer.Factory(),
-                    minimumBitrate = 32_000,
-                    maximumBitrate = 320_000,
+        }
+        return builder.build()
+    }
+
+    private fun createChannelMixingProcessor(outputChannels: Int): ChannelMixingAudioProcessor =
+        ChannelMixingAudioProcessor().apply {
+            // Register all standard channel layouts supported by Media3's channel mixer.
+            for (inputChannels in 1..6) {
+                putChannelMixingMatrix(
+                    ChannelMixingMatrix.createForConstantPower(inputChannels, outputChannels),
                 )
             }
         }
@@ -656,18 +694,6 @@ object AudioExporter {
             }
     }
 
-    private class AacMuxerFactory : Muxer.Factory {
-        override fun create(path: String): Muxer =
-            AacMuxer(FileOutputStream(path))
-
-        override fun getSupportedSampleMimeTypes(trackType: Int): ImmutableList<String> =
-            if (trackType == C.TRACK_TYPE_AUDIO) {
-                ImmutableList.of(MimeTypes.AUDIO_AAC)
-            } else {
-                ImmutableList.of()
-            }
-    }
-
     private class OggOpusMuxerFactory : Muxer.Factory {
         override fun create(path: String): Muxer =
             OggMuxer.Builder(Channels.newChannel(FileOutputStream(path))).build()
@@ -680,7 +706,6 @@ object AudioExporter {
             }
     }
 
-    private const val DEFAULT_BITRATE = 160_000
     private const val AI_MIX_BITRATE = 256_000
     private const val MIN_AI_MIX_SIZE_BYTES = 1_024L
 }

@@ -82,6 +82,7 @@ internal object AiProcessingQueue {
         clipEndMs: Int,
         profileName: String,
         combineWithProfileId: String? = null,
+        requestedProfileId: String? = null,
     ): String {
         val uri = sourceUri.toString()
         val existingTask = synchronized(stateLock) {
@@ -89,7 +90,7 @@ internal object AiProcessingQueue {
         }
         if (existingTask != null) return existingTask.id
 
-        val id = UUID.randomUUID().toString()
+        val id = requestedProfileId ?: UUID.randomUUID().toString()
         val appContext = context.applicationContext
         val normalized = AiVocalRemover.settingsForDevice(appContext, settings)
         val task = AiQueueTask(

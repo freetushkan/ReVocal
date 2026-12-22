@@ -24,10 +24,10 @@ jobs:
       REVOCAL_GIT_COMMIT: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
@@ -41,7 +41,7 @@ jobs:
           "$SDKMANAGER" --install "ndk;27.0.12077973" "cmake;3.22.1"
 
       - name: Cache Sherpa-ONNX native libraries (ARM64)
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: app/src/main/jniLibs/arm64-v8a
           key: sherpa-onnx-android-arm64-${{ runner.os }}-${{ hashFiles('scripts/build_sherpa_android.sh') }}
@@ -58,7 +58,7 @@ jobs:
           fi
 
       - name: Cache Sherpa-ONNX native libraries (ARMv7)
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: app/src/main/jniLibs/armeabi-v7a
           key: sherpa-onnx-android-armv7-${{ runner.os }}-${{ hashFiles('scripts/build_sherpa_android.sh') }}
@@ -75,7 +75,7 @@ jobs:
           fi
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
         with:
           # Keep the shared Gradle cache fresh only from the default branch.
           # Other branches restore the latest available cache without writing a new snapshot per commit.
@@ -177,7 +177,7 @@ jobs:
 
       - name: Upload APK
         if: steps.signed_apk.outputs.release_apk_ready == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ReVocal-${{ github.sha }}
           path: dist/*.apk
@@ -189,7 +189,7 @@ jobs:
 
       - name: Upload R8 mapping
         if: steps.signed_apk.outputs.release_apk_ready == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: r8-mapping-${{ github.sha }}
           path: app/build/outputs/mapping/release/
@@ -198,7 +198,7 @@ jobs:
 
       - name: Upload lint report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: lint-report-${{ github.sha }}
           path: app/build/reports/lint-results-debug.*

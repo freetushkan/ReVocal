@@ -62,6 +62,8 @@ import com.freetushkan.revocal.R
 import com.freetushkan.revocal.data.AccentPalette
 import com.freetushkan.revocal.data.AppLanguage
 import com.freetushkan.revocal.data.AppThemeMode
+import com.freetushkan.revocal.audio.AudioExportFormat
+import com.freetushkan.revocal.audio.AudioExportSettings
 import com.freetushkan.revocal.updates.DownloadProgress
 import com.freetushkan.revocal.updates.ReleaseUpdate
 import com.freetushkan.revocal.util.AppLogger
@@ -76,6 +78,9 @@ fun SettingsScreen(
     onAccentChange: (AccentPalette) -> Unit,
     themeMode: AppThemeMode,
     onThemeModeChange: (AppThemeMode) -> Unit,
+    exportSettings: AudioExportSettings,
+    supportsOpusExport: Boolean,
+    onExportSettingsChange: (AudioExportSettings) -> Unit,
     checkUpdatesOnStartup: Boolean,
     onCheckUpdatesOnStartupChange: (Boolean) -> Unit,
     acceptSharedAudioFiles: Boolean,
@@ -237,6 +242,118 @@ fun SettingsScreen(
                         label = { Text(context.getString(R.string.theme_dark)) },
                     )
                 }
+            }
+
+            SettingsSection(title = context.getString(R.string.export_settings)) {
+                val current = exportSettings.normalized(supportsOpusExport)
+                Text(
+                    context.getString(R.string.export_settings_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(context.getString(R.string.export_format), style = MaterialTheme.typography.labelLarge)
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = current.format == AudioExportFormat.AAC_M4A,
+                        onClick = {
+                            onExportSettingsChange(current.copy(format = AudioExportFormat.AAC_M4A))
+                        },
+                        label = { Text(context.getString(R.string.export_format_aac)) },
+                    )
+                    if (supportsOpusExport) {
+                        FilterChip(
+                            selected = current.format == AudioExportFormat.OPUS_OGG,
+                            onClick = {
+                                onExportSettingsChange(current.copy(format = AudioExportFormat.OPUS_OGG))
+                            },
+                            label = { Text(context.getString(R.string.export_format_opus)) },
+                        )
+                    }
+                    FilterChip(
+                        selected = current.format == AudioExportFormat.PCM_WAV,
+                        onClick = {
+                            onExportSettingsChange(current.copy(format = AudioExportFormat.PCM_WAV))
+                        },
+                        label = { Text(context.getString(R.string.export_format_wav)) },
+                    )
+                }
+                if (current.format == AudioExportFormat.PCM_WAV) {
+                    Text(
+                        context.getString(R.string.export_wav_uncompressed_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    val bitrates = if (current.format == AudioExportFormat.OPUS_OGG) {
+                        AudioExportSettings.OPUS_BITRATES_KBPS
+                    } else {
+                        AudioExportSettings.AAC_BITRATES_KBPS
+                    }
+                    Text(context.getString(R.string.export_bitrate), style = MaterialTheme.typography.labelLarge)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        bitrates.forEach { bitrate ->
+                            FilterChip(
+                                selected = current.bitrateKbps == bitrate,
+                                onClick = { onExportSettingsChange(current.copy(bitrateKbps = bitrate)) },
+                                label = { Text("$bitrate") },
+                            )
+                        }
+                    }
+                }
+                Text(context.getString(R.string.export_sample_rate), style = MaterialTheme.typography.labelLarge)
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val sampleRates = if (current.format == AudioExportFormat.OPUS_OGG) {
+                        listOf(48_000)
+                    } else {
+                        AudioExportSettings.SUPPORTED_SAMPLE_RATES
+                    }
+                    sampleRates.forEach { rate ->
+                        FilterChip(
+                            selected = current.sampleRateHz == rate,
+                            onClick = { onExportSettingsChange(current.copy(sampleRateHz = rate)) },
+                            label = {
+                                Text(
+                                    when (rate) {
+                                        22_050 -> "22.05 kHz"
+                                        32_000 -> "32 kHz"
+                                        44_100 -> "44.1 kHz"
+                                        else -> "48 kHz"
+                                    },
+                                )
+                            },
+                        )
+                    }
+                }
+                Text(context.getString(R.string.export_channels), style = MaterialTheme.typography.labelLarge)
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = current.channelCount == 1,
+                        onClick = { onExportSettingsChange(current.copy(channelCount = 1)) },
+                        label = { Text(context.getString(R.string.export_mono)) },
+                    )
+                    FilterChip(
+                        selected = current.channelCount == 2,
+                        onClick = { onExportSettingsChange(current.copy(channelCount = 2)) },
+                        label = { Text(context.getString(R.string.export_stereo)) },
+                    )
+                }
+                Text(
+                    context.getString(R.string.export_mp3_unavailable_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
 
             SettingsSection(title = context.getString(R.string.external_import)) {

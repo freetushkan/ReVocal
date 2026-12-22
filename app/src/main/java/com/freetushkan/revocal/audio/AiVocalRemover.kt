@@ -91,6 +91,7 @@ internal data class AiSeparationVariant(
     val endMs: Int = 0,
     val createdAt: Long = files.music.lastModified(),
     val processedSegments: List<AiProcessedSegment> = emptyList(),
+    val isDraft: Boolean = false,
 )
 
 /**
@@ -135,7 +136,6 @@ internal object AiVocalRemover {
 
     const val DEFAULT_OVERLAP_SECONDS = 2f
     const val MIN_OVERLAP_SECONDS = 1f
-    private const val LEGACY_MIN_OVERLAP_SECONDS = 0.25f
     const val MAX_OVERLAP_SECONDS = 5f
     const val MODEL_WINDOW_SECONDS = 15
     const val MIN_WINDOW_SECONDS = MODEL_WINDOW_SECONDS
@@ -237,8 +237,11 @@ internal object AiVocalRemover {
 
     fun normalizeSettings(settings: AiSeparationSettings): AiSeparationSettings =
         AiSeparationSettings(
+            // Legacy saved profiles may contain values below the current UI minimum.
+            // Normalize them at the shared boundary so loading or selecting an old result
+            // cannot reintroduce a setting that current controls no longer permit.
             overlapSeconds = (
-                settings.overlapSeconds.coerceIn(LEGACY_MIN_OVERLAP_SECONDS, MAX_OVERLAP_SECONDS) * 1_000f
+                settings.overlapSeconds.coerceIn(MIN_OVERLAP_SECONDS, MAX_OVERLAP_SECONDS) * 1_000f
                 ).roundToInt() / 1_000f,
             windowSeconds = (
                 (settings.windowSeconds.coerceIn(MODEL_WINDOW_SECONDS, MAX_WINDOW_SECONDS) / 5f)
@@ -979,7 +982,7 @@ internal object AiVocalRemover {
         onThreadCountSelected: (Int) -> Unit = {},
     ): AiSeparationFiles = withContext(Dispatchers.IO) {
         check(isAvailableOnDevice(context)) {
-            "AI separation requires at least 6 GiB of RAM and is disabled on low-RAM devices."
+            "AI separation requires a device advertised with at least 6 GB of RAM."
         }
         val normalizedSettings = settingsForDevice(
             context,
@@ -987,10 +990,26 @@ internal object AiVocalRemover {
         )
         val safeStartMs = clipStartMs.coerceAtLeast(0)
         val safeEndMs = clipEndMs.coerceAtLeast(safeStartMs + 1)
-        val totalDurationMs = (safeEndMs - safeStartMs).coerceAtLeast(1)
         val windowMs = MODEL_WINDOW_SECONDS * 1_000
         val overlapMs = (normalizedSettings.overlapSeconds * 1_000f).roundToInt()
         val stepMs = (windowMs - 2 * overlapMs).coerceAtLeast(1)
+
+        // ETA needs a task-wide work fraction, not a fraction of the source timeline.
+        // Overlapping windows are processed again, so include them in the denominator.
+        var plannedSegmentStartMs = safeStartMs
+        var totalSegmentWorkMs = 0L
+        while (plannedSegmentStartMs < safeEndMs) {
+            val plannedSegmentEndMs = minOf(
+                plannedSegmentStartMs.toLong() + windowMs,
+                safeEndMs.toLong(),
+            ).toInt()
+            val plannedDurationMs = plannedSegmentEndMs - plannedSegmentStartMs
+            check(plannedDurationMs > 0) { "The selected A-B range contains an invalid model window." }
+            totalSegmentWorkMs += plannedDurationMs.toLong()
+            if (plannedSegmentEndMs >= safeEndMs) break
+            plannedSegmentStartMs += stepMs
+        }
+        check(totalSegmentWorkMs > 0L) { "The selected A-B range is empty." }
 
         val musicFinalFile = profileOutputFile(context, sourceUri, profileId)
         val vocalsFinalFile = File(
@@ -1011,6 +1030,10 @@ internal object AiVocalRemover {
         var previousMusicTail: ShortArray? = null
         var previousVocalsTail: ShortArray? = null
         var previewDurationMs = 0
+        var completedSegmentWorkMs = 0L
+        var cumulativeInferenceElapsedMs = 0L
+        var cumulativePostProcessingElapsedMs = 0L
+        var modelProgressWeight = 0.80f
         var success = false
 
         try {
@@ -1036,7 +1059,16 @@ internal object AiVocalRemover {
                 val lastSegment = segmentEndMs >= safeEndMs
                 val segmentId = if (firstSegment) profileId else java.util.UUID.randomUUID().toString()
                 val segmentDurationMs = segmentEndMs - segmentStartMs
-                val completedBeforeMs = segmentStartMs - safeStartMs
+                val inferenceStartedAtMs = SystemClock.elapsedRealtime()
+
+                val reportSegmentProgress: (Float) -> Unit = { segmentProgress ->
+                    val segmentWorkDoneMs = (
+                        segmentDurationMs * segmentProgress.coerceIn(0f, 1f)
+                    ).toLong()
+                    val overallWorkDone = completedSegmentWorkMs + segmentWorkDoneMs
+                    val overall = overallWorkDone.toFloat() / totalSegmentWorkMs.toFloat()
+                    onProgress((overall * 0.90f).coerceIn(0f, 0.90f))
+                }
 
                 AppLogger.i(
                     "AI",
@@ -1058,15 +1090,18 @@ internal object AiVocalRemover {
                     temporaryOutput = true,
                     retainWavOutput = true,
                     onProgress = { segmentProgress ->
-                        val completedMs = completedBeforeMs +
-                            (segmentDurationMs * segmentProgress.coerceIn(0f, 1f)).toInt()
-                        val overall = completedMs.toFloat() / totalDurationMs.toFloat()
-                        onProgress((overall * 0.88f).coerceIn(0f, 0.88f))
+                        reportSegmentProgress(
+                            segmentProgress.coerceIn(0f, 1f) * modelProgressWeight,
+                        )
                     },
                     onDownloadProgress = onDownloadProgress,
                     onPreviewAvailable = {},
                     onThreadCountSelected = onThreadCountSelected,
                 )
+                val inferenceElapsedMs = (
+                    SystemClock.elapsedRealtime() - inferenceStartedAtMs
+                ).coerceAtLeast(1L)
+                val postProcessingStartedAtMs = SystemClock.elapsedRealtime()
                 try {
                     val musicPcm = readPcm16Wav(segmentWav.music)
                     val vocalsPcm = readPcm16Wav(segmentWav.vocals)
@@ -1094,6 +1129,12 @@ internal object AiVocalRemover {
                         sampleRate = prepared.sampleRate,
                         musicSamples = prepared.musicSamples,
                         vocalsSamples = prepared.vocalsSamples,
+                        onProgress = { encodingProgress ->
+                            reportSegmentProgress(
+                                modelProgressWeight +
+                                    encodingProgress.coerceIn(0f, 1f) * (1f - modelProgressWeight),
+                            )
+                        },
                     )
                     segmentOutputs += encodedPiece.files
                     musicSegmentDurationsUs += encodedPiece.musicDurationUs
@@ -1118,6 +1159,20 @@ internal object AiVocalRemover {
                     segmentWav.vocals.delete()
                 }
 
+                val postProcessingElapsedMs = (
+                    SystemClock.elapsedRealtime() - postProcessingStartedAtMs
+                ).coerceAtLeast(1L)
+                cumulativeInferenceElapsedMs += inferenceElapsedMs
+                cumulativePostProcessingElapsedMs += postProcessingElapsedMs
+                val measuredChunkTimeMs =
+                    cumulativeInferenceElapsedMs + cumulativePostProcessingElapsedMs
+                if (measuredChunkTimeMs > 0L) {
+                    modelProgressWeight = (
+                        cumulativeInferenceElapsedMs.toFloat() / measuredChunkTimeMs.toFloat()
+                    ).coerceIn(0.20f, 0.95f)
+                }
+
+                completedSegmentWorkMs += segmentDurationMs.toLong()
                 segmentIndex++
                 // The native session and both temporary WAV writers are already closed.
                 System.gc()
@@ -1125,6 +1180,7 @@ internal object AiVocalRemover {
                     "AI",
                     "Completed A-B segment #$segmentIndex; memoryAfterCleanup=${memorySnapshot(context)}",
                 )
+                if (lastSegment) break
                 segmentStartMs += stepMs
             }
 
@@ -1137,10 +1193,13 @@ internal object AiVocalRemover {
                     inputFiles = segmentOutputs.map { it.music },
                     outputFile = musicInstallFile,
                     preferredBitrate = AI_RESULT_BITRATE,
+                    onProgress = { joinProgress ->
+                        onProgress(0.90f + joinProgress.coerceIn(0f, 1f) * 0.04f)
+                    },
                 )
             }
             validatePlayableM4a(musicInstallFile)
-            onProgress(0.95f)
+            onProgress(0.94f)
 
             AppLogger.i("AI", "Music stem joined; joining vocal stems.")
             withContext(Dispatchers.Main) {
@@ -1149,6 +1208,9 @@ internal object AiVocalRemover {
                     inputFiles = segmentOutputs.map { it.vocals },
                     outputFile = vocalsInstallFile,
                     preferredBitrate = AI_RESULT_BITRATE,
+                    onProgress = { joinProgress ->
+                        onProgress(0.94f + joinProgress.coerceIn(0f, 1f) * 0.04f)
+                    },
                 )
             }
             validatePlayableM4a(vocalsInstallFile)
@@ -1226,7 +1288,7 @@ internal object AiVocalRemover {
         onThreadCountSelected: (Int) -> Unit,
     ): AiSeparationFiles = withContext(Dispatchers.IO) {
         check(isAvailableOnDevice(context)) {
-            "AI separation requires at least 6 GiB of RAM and is disabled on low-RAM devices."
+            "AI separation requires a device advertised with at least 6 GB of RAM."
         }
         val normalizedSettings = settingsForDevice(
             context,
@@ -1686,6 +1748,7 @@ internal object AiVocalRemover {
         sampleRate: Int,
         musicSamples: ShortArray,
         vocalsSamples: ShortArray,
+        onProgress: (Float) -> Unit,
     ): EncodedPcmSegment = withContext(Dispatchers.IO) {
         require(musicSamples.size == vocalsSamples.size && musicSamples.isNotEmpty())
         val pieceId = java.util.UUID.randomUUID().toString()
@@ -1709,6 +1772,9 @@ internal object AiVocalRemover {
                     pitchHalves = 0,
                     bitrateSourceUri = sourceUri,
                     preferredBitrate = AI_RESULT_BITRATE,
+                    onProgress = { encodeProgress ->
+                        onProgress(encodeProgress.coerceIn(0f, 1f) * 0.5f)
+                    },
                 )
             }
             encodedMusic.copyTo(musicFile, overwrite = true)
@@ -1722,6 +1788,9 @@ internal object AiVocalRemover {
                     pitchHalves = 0,
                     bitrateSourceUri = sourceUri,
                     preferredBitrate = AI_RESULT_BITRATE,
+                    onProgress = { encodeProgress ->
+                        onProgress(0.5f + encodeProgress.coerceIn(0f, 1f) * 0.5f)
+                    },
                 )
             }
             encodedVocals.copyTo(vocalsFile, overwrite = true)

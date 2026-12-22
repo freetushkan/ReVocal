@@ -414,7 +414,7 @@ private fun HistoryItem(
                 val lastOpenedAt = track.lastOpenedAt.takeIf { it > 0L }
                 val showLastOpenedAt = historySortOrder == TrackSortOrder.LAST_OPENED &&
                     lastOpenedAt != null
-                val date = if (showLastOpenedAt) lastOpenedAt!! else track.addedAt
+                val date = if (showLastOpenedAt) lastOpenedAt else track.addedAt
                 Text(
                     text = context.getString(
                         if (showLastOpenedAt) R.string.history_last_opened_at else R.string.history_added_at,

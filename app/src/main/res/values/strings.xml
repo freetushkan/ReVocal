@@ -17,12 +17,14 @@
     <string name="not_now">Not now</string>
     <string name="delete_profile_title">Delete this result?</string>
     <string name="delete_profile_message">Both AI stems in this result will be deleted.</string>
+    <string name="delete_draft_profile_message">This empty result will be removed.</string>
     <string name="profile_deleted">Result deleted.</string>
     <string name="profile_delete_failed">Could not delete the result.</string>
     <string name="delete">Delete</string>
     <string name="cancel">Cancel</string>
     <string name="back">Back</string>
-    <string name="pitch_shift">Pitch shift</string>
+    <string name="pitch_shift">Pitch</string>
+    <string name="more_actions">More actions</string>
     <string name="reset">Reset</string>
     <string name="playback_range_from">From %1$s</string>
     <string name="playback_range_to">To %1$s</string>
@@ -70,11 +72,11 @@
     <string name="advanced_settings">Advanced settings</string>
     <string name="hide_advanced_settings">Hide advanced settings</string>
     <string name="live_vocal_reduction">Live vocal reduction</string>
-    <string name="fast_stereo_cancellation_note">Reduces center-panned sound mainly from 120 Hz to 7 kHz. Bass, treble and side-panned instruments are preserved where possible. Centered instruments can also be reduced.</string>
+    <string name="fast_stereo_cancellation_note">Reduces center-panned sound mainly in the 120 Hz–7 kHz range. Bass, treble and side-panned instruments are preserved where possible. Centered instruments can also be reduced. The result is significantly lower in quality than AI separation, which is available on devices with at least 6 GB of RAM.</string>
     <string name="ai_stem_levels">AI stem levels</string>
     <string name="music">Music</string>
     <string name="vocals">Vocals</string>
-    <string name="stems_aligned_note">Both stems stay aligned during playback. Set either level to 0% to mute it.</string>
+    <string name="stems_aligned_note">The separated vocal and music stems stay in sync during playback, with independent volume controls. Set either level to 0% to mute that stem.</string>
     <string name="save">Save</string>
     <string name="share">Share</string>
     <string name="exporting">Exporting…</string>
@@ -171,7 +173,7 @@
     <string name="accept_shared_audio_files_hint">Show ReVocal in apps that share audio files</string>
     <string name="accept_direct_audio_links">Receive direct audio links</string>
     <string name="accept_direct_audio_links_hint">Open links that point to supported audio files</string>
-    <string name="rename_file">Rename file</string>
+    <string name="rename_file">Rename</string>
     <string name="rename_file_title">Rename audio file</string>
     <string name="file_name">File name</string>
     <string name="files_added_to_library">Added %1$d audio file(s) to the library</string>
@@ -208,4 +210,25 @@
     <string name="help_ai_mode">AI separation can process the selected A–B fragment or the whole file. To extend an existing result, select an unprocessed area and tap Add fragment below that result’s chips. Newly processed audio takes priority where ranges overlap. Use + above the list to create an independent result.</string>
     <string name="add_fragment">Add fragment</string>
     <string name="add_fragment_range">Add fragment %1$s–%2$s</string>
+
+    <string name="export_settings">Export format and quality</string>
+    <string name="export_settings_hint">These settings apply to both Save and Share.</string>
+    <string name="export_format">Format</string>
+    <string name="export_format_aac">AAC · M4A</string>
+    <string name="export_format_opus">Opus · OGG</string>
+    <string name="export_format_wav">WAV · PCM</string>
+    <string name="export_wav_uncompressed_hint">WAV is uncompressed 16-bit PCM; bitrate does not apply.</string>
+    <string name="export_bitrate">Bitrate · kbps</string>
+    <string name="export_sample_rate">Sample rate</string>
+    <string name="export_channels">Channels</string>
+    <string name="export_mono">Mono</string>
+    <string name="export_stereo">Stereo</string>
+    <string name="export_mp3_unavailable_hint">MP3 files can be opened as sources, but ReVocal does not currently encode MP3 output.</string>
+    <string name="tag_artist">Artist</string>
+    <string name="tag_title">Title / composition</string>
+    <string name="tag_album">Album</string>
+    <string name="tag_track_number">Track number</string>
+    <string name="tag_year">Year</string>
+    <string name="tag_genre">Genre</string>
+    <string name="file_name_from_tags">Use artist and title as file name</string>
 </resources>

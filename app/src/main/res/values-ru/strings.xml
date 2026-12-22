@@ -17,12 +17,14 @@
     <string name="not_now">Не сейчас</string>
     <string name="delete_profile_title">Удалить результат?</string>
     <string name="delete_profile_message">Будут удалены обе AI-дорожки этого результата.</string>
+    <string name="delete_draft_profile_message">Пустой результат будет удалён.</string>
     <string name="profile_deleted">Результат удалён.</string>
     <string name="profile_delete_failed">Не удалось удалить результат.</string>
     <string name="delete">Удалить</string>
     <string name="cancel">Отмена</string>
     <string name="back">Назад</string>
-    <string name="pitch_shift">Изменение тональности</string>
+    <string name="pitch_shift">Тональность</string>
+    <string name="more_actions">Дополнительные действия</string>
     <string name="reset">Сбросить</string>
     <string name="playback_range_from">От %1$s</string>
     <string name="playback_range_to">До %1$s</string>
@@ -171,7 +173,7 @@
     <string name="accept_shared_audio_files_hint">Показывать ReVocal в меню отправки аудиофайлов</string>
     <string name="accept_direct_audio_links">Принимать прямые ссылки на аудио</string>
     <string name="accept_direct_audio_links_hint">Открывать ссылки, ведущие на поддерживаемые аудиофайлы</string>
-    <string name="rename_file">Переименовать файл</string>
+    <string name="rename_file">Переименовать</string>
     <string name="rename_file_title">Переименование аудиофайла</string>
     <string name="file_name">Имя файла</string>
     <string name="files_added_to_library">Добавлено в библиотеку аудиофайлов: %1$d</string>
@@ -208,4 +210,25 @@
     <string name="help_ai_mode">AI-разделение может обработать выбранный фрагмент A–B или весь файл. Чтобы дополнить существующий результат, выберите ещё не обработанную область и нажмите «Добавить фрагмент» под чипами этого результата. При пересечении новая обработка получает приоритет. Кнопка «+» над списком создаёт отдельный результат.</string>
     <string name="add_fragment">Добавить фрагмент</string>
     <string name="add_fragment_range">Добавить фрагмент %1$s–%2$s</string>
+
+    <string name="export_settings">Формат и качество экспорта</string>
+    <string name="export_settings_hint">Настройки применяются и к сохранению, и к отправке файла.</string>
+    <string name="export_format">Формат</string>
+    <string name="export_format_aac">AAC · M4A</string>
+    <string name="export_format_opus">Opus · OGG</string>
+    <string name="export_format_wav">WAV · PCM</string>
+    <string name="export_wav_uncompressed_hint">WAV — несжатый PCM 16 бит; настройка битрейта не применяется.</string>
+    <string name="export_bitrate">Битрейт · кбит/с</string>
+    <string name="export_sample_rate">Частота дискретизации</string>
+    <string name="export_channels">Каналы</string>
+    <string name="export_mono">Моно</string>
+    <string name="export_stereo">Стерео</string>
+    <string name="export_mp3_unavailable_hint">MP3 можно открыть как исходный файл, но экспорт в MP3 пока не поддерживается.</string>
+    <string name="tag_artist">Исполнитель</string>
+    <string name="tag_title">Композиция</string>
+    <string name="tag_album">Альбом</string>
+    <string name="tag_track_number">Номер дорожки</string>
+    <string name="tag_year">Год</string>
+    <string name="tag_genre">Жанр</string>
+    <string name="file_name_from_tags">Имя файла по исполнителю и композиции</string>
 </resources>

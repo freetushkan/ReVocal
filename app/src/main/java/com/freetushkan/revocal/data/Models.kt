@@ -8,6 +8,9 @@ data class Track(
     val lastOpenedAt: Long = 0L,
     /** File name of the app-private copy; null for entries created by older app versions. */
     val internalFileName: String? = null,
+    val tags: AudioTags = AudioTags(),
+    /** Distinguishes an intentionally blank tag set from tags not yet imported from source. */
+    val tagsEdited: Boolean = false,
 )
 
 enum class TrackSortOrder {
