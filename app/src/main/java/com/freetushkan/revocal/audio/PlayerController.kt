@@ -7,6 +7,7 @@ import android.util.Log
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.audio.AudioProcessorChain
 import androidx.media3.common.Player
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.SonicAudioProcessor
@@ -524,16 +525,13 @@ class PlayerController(
         val audioOutputProvider = AudioTrackAudioOutputProvider.Builder(appContext)
             .setAudioTrackBufferSizeProvider(audioTrackBufferSizeProvider)
             .build()
-        // Time-stretch the already mixed music/vocal output once. Applying Sonic speed
-        // independently to each EditedMediaItem changes sequence-item output durations
-        // and can leave CompositionPlayer stalled at a segment boundary.
-        val compositionSpeedProcessor = SonicAudioProcessor().apply {
-            setSpeed(currentPlaybackSpeed)
-            setPitch(1f)
-        }
+        // Time-stretch the already mixed music/vocal output once. The custom chain
+        // also maps playout duration back to media duration so CompositionPlayer's
+        // timeline remains aligned when speed differs from 1x.
+        val compositionSpeedChain = CompositionPlaybackSpeedAudioProcessorChain(currentPlaybackSpeed)
         val audioSink = DefaultAudioSink.Builder(appContext)
             .setAudioOutputProvider(audioOutputProvider)
-            .setAudioProcessors(arrayOf(compositionSpeedProcessor))
+            .setAudioProcessorChain(compositionSpeedChain)
             .build()
         val audioMixerFactory = LowLatencyAudioMixerFactory(bufferSizeMs = MIXER_BUFFER_DURATION_MS)
         compositionHasReachedReady = false
