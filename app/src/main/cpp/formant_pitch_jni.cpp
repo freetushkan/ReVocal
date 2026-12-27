@@ -9,9 +9,9 @@
 #include "signalsmith-stretch.h"
 
 namespace {
-// Match the full pitch ratio so vocal formants stay at their original
-// frequencies while the fundamental pitch moves.
-constexpr float kFormantCompensation = 1.0f;
+// Keep the vocal-tract resonances at their original frequencies.
+// The formant factor is independent from the fundamental pitch ratio.
+constexpr float kFormantFactor = 1.0f;
 constexpr long kRandomSeed = 0x5EED1234L;
 constexpr jint kEncodingPcm16Bit = 2;
 constexpr jint kEncodingPcmFloat = 4;
@@ -33,8 +33,7 @@ struct PitchProcessor {
         }
         stretcher.presetDefault(channels, static_cast<float>(sr), true);
         stretcher.setTransposeSemitones(semitones);
-        const float formantFactor = std::pow(2.0f, semitones * kFormantCompensation / 12.0f);
-        stretcher.setFormantFactor(formantFactor, true);
+        stretcher.setFormantFactor(kFormantFactor, true);
         stretcher.setFormantBase(0.0f);
         inputLatency = stretcher.inputLatency();
         outputLatency = stretcher.outputLatency();
