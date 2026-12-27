@@ -197,6 +197,7 @@ fun PlayerScreen(
     var loopStartMs by remember { mutableIntStateOf(0) }
     var loopEndMs by remember { mutableIntStateOf(0) }
     var pitchHalves by remember(uri) { mutableIntStateOf(0) }
+    var playbackSpeedPercent by remember(uri) { mutableIntStateOf(100) }
     var isSeeking by remember { mutableStateOf(false) }
     var selectedMode by remember(uri) {
         mutableStateOf(if (openAiTab && aiAvailableOnDevice) PlaybackMode.AI else PlaybackMode.LIVE)
@@ -339,6 +340,20 @@ fun PlayerScreen(
         pitchHalves = 0
         trackPlaybackPreferences.edit().putInt("pitch:$uri", 0).apply()
         controller.setPitchHalves(0)
+    }
+
+    fun changePlaybackSpeed(direction: Int) {
+        val nextSpeed = (playbackSpeedPercent + direction * PLAYBACK_SPEED_STEP_PERCENT)
+            .coerceIn(MIN_PLAYBACK_SPEED_PERCENT, MAX_PLAYBACK_SPEED_PERCENT)
+        playbackSpeedPercent = nextSpeed
+        trackPlaybackPreferences.edit().putInt("speed-percent:$uri", nextSpeed).apply()
+        controller.setPlaybackSpeed(nextSpeed / 100f)
+    }
+
+    fun resetPlaybackSpeed() {
+        playbackSpeedPercent = 100
+        trackPlaybackPreferences.edit().putInt("speed-percent:$uri", 100).apply()
+        controller.setPlaybackSpeed(1f)
     }
 
     fun isProfileBeingProcessed(profileId: String): Boolean =
@@ -692,6 +707,9 @@ fun PlayerScreen(
         loopEndMs = trackPlaybackPreferences.getInt("range-end:$uri", 0).coerceAtLeast(0)
         pitchHalves = trackPlaybackPreferences.getInt("pitch:$uri", 0).coerceIn(-24, 24)
         controller.setPitchHalves(pitchHalves)
+        playbackSpeedPercent = trackPlaybackPreferences.getInt("speed-percent:$uri", 100)
+            .coerceIn(MIN_PLAYBACK_SPEED_PERCENT, MAX_PLAYBACK_SPEED_PERCENT)
+        controller.setPlaybackSpeed(playbackSpeedPercent / 100f)
         restoreSavedAiProfileOnEntry = preferredMode == PlaybackMode.AI && aiAvailableOnDevice
         trackUiStateLoaded = true
 
@@ -2094,22 +2112,6 @@ fun PlayerScreen(
                 }
             }
 
-            if (!isLandscape) {
-                item(key = "pitch-control") {
-                    PitchShiftPanel(
-                        pitchHalves = pitchHalves,
-                        pitchUnit = pitchSettings.unit,
-                        compact = false,
-                        enabled = canControlPlayback,
-                        modifier = Modifier.fillMaxWidth(),
-                        onDecrease = { changePitch(-1) },
-                        onIncrease = { changePitch(1) },
-                        onReset = { resetPitch() },
-                    )
-                    Spacer(Modifier.height(6.dp))
-                }
-            }
-
             item(key = "player-controls") {
                 Surface(
                     color = MaterialTheme.colorScheme.background,
@@ -2275,52 +2277,24 @@ fun PlayerScreen(
                             )
                         }
 
-                        if (isLandscape) {
-                            Spacer(Modifier.height(10.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                PitchShiftPanel(
-                                    pitchHalves = pitchHalves,
-                                    pitchUnit = pitchSettings.unit,
-                                    compact = true,
-                                    enabled = canControlPlayback,
-                                    modifier = Modifier.weight(1f).height(132.dp),
-                                    onDecrease = { changePitch(-1) },
-                                    onIncrease = { changePitch(1) },
-                                    onReset = { resetPitch() },
-                                )
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surface,
-                                    shape = RoundedCornerShape(24.dp),
-                                    modifier = Modifier.weight(1f).height(132.dp),
-                                ) {
-                                    Box(
-                                        modifier = Modifier.fillMaxSize().padding(6.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        PlaybackTransportControls(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            enabled = canControlPlayback,
-                                            isPlaying = isPlaying,
-                                            onSkipBack = { controller.skip(-5_000) },
-                                            onTogglePlayback = {
-                                                controller.togglePlayPause()
-                                                isPlaying = controller.playWhenReady
-                                                if (selectedMode == PlaybackMode.AI) {
-                                                    aiPreviewWantsPlayback = controller.playWhenReady
-                                                }
-                                            },
-                                            onSkipForward = { controller.skip(5_000) },
-                                        )
-                                    }
-                                }
-                            }
-                        } else {
-                            Spacer(Modifier.height(10.dp))
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            PlaybackAdjustmentControl(
+                                title = context.getString(R.string.pitch_shift),
+                                value = formatPitch(pitchHalves, pitchSettings.unit),
+                                enabled = canControlPlayback,
+                                resetEnabled = pitchHalves != 0,
+                                modifier = Modifier.weight(1f),
+                                onDecrease = { changePitch(-1) },
+                                onIncrease = { changePitch(1) },
+                                onReset = { resetPitch() },
+                            )
                             PlaybackTransportControls(
+                                modifier = Modifier.weight(1.15f),
                                 enabled = canControlPlayback,
                                 isPlaying = isPlaying,
                                 onSkipBack = { controller.skip(-5_000) },
@@ -2332,6 +2306,20 @@ fun PlayerScreen(
                                     }
                                 },
                                 onSkipForward = { controller.skip(5_000) },
+                            )
+                            PlaybackAdjustmentControl(
+                                title = context.getString(R.string.playback_speed),
+                                value = String.format(
+                                    language.locale(),
+                                    "%.2f×",
+                                    playbackSpeedPercent / 100f,
+                                ),
+                                enabled = canControlPlayback,
+                                resetEnabled = playbackSpeedPercent != 100,
+                                modifier = Modifier.weight(1f),
+                                onDecrease = { changePlaybackSpeed(-1) },
+                                onIncrease = { changePlaybackSpeed(1) },
+                                onReset = { resetPlaybackSpeed() },
                             )
                         }
                         Spacer(Modifier.height(if (isLandscape) 4.dp else 8.dp))
@@ -3035,139 +3023,13 @@ fun PlayerScreen(
     }
 }
 
-@Composable
-private fun PitchShiftPanel(
-    pitchHalves: Int,
-    pitchUnit: PitchShiftUnit,
-    compact: Boolean,
-    enabled: Boolean,
-    modifier: Modifier = Modifier,
-    onDecrease: () -> Unit,
-    onIncrease: () -> Unit,
-    onReset: () -> Unit,
-) {
-    val context = LocalContext.current
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(24.dp),
-        modifier = modifier,
-    ) {
-        if (compact) {
-            // In landscape, keep the heading at the top and center the controls vertically.
-            Box(
-                modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp),
-            ) {
-                Text(
-                    text = context.getString(R.string.pitch_shift),
-                    modifier = Modifier.align(Alignment.TopCenter),
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                PitchAdjustControls(
-                    pitchHalves = pitchHalves,
-                    pitchUnit = pitchUnit,
-                    compact = true,
-                    enabled = enabled,
-                    modifier = Modifier.align(Alignment.Center),
-                    onDecrease = onDecrease,
-                    onIncrease = onIncrease,
-                    onReset = onReset,
-                )
-            }
-        } else {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text(
-                    text = context.getString(R.string.pitch_shift),
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Spacer(Modifier.height(10.dp))
-                PitchAdjustControls(
-                    pitchHalves = pitchHalves,
-                    pitchUnit = pitchUnit,
-                    compact = false,
-                    enabled = enabled,
-                    onDecrease = onDecrease,
-                    onIncrease = onIncrease,
-                    onReset = onReset,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun PitchAdjustControls(
-    pitchHalves: Int,
-    pitchUnit: PitchShiftUnit,
-    compact: Boolean,
-    enabled: Boolean,
-    modifier: Modifier = Modifier,
-    onDecrease: () -> Unit,
-    onIncrease: () -> Unit,
-    onReset: () -> Unit,
-) {
-    val context = LocalContext.current
-    Row(
-        modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        PitchButton(
-            label = "−",
-            enabled = enabled,
-            buttonSize = if (compact) 52.dp else 60.dp,
-            onClick = onDecrease,
-        )
-        Surface(
-            onClick = onReset,
-            enabled = enabled && pitchHalves != 0,
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0f),
-            modifier = Modifier
-                .width(if (compact) 88.dp else 112.dp)
-                .height(if (compact) 52.dp else 60.dp),
-        ) {
-            Column(
-                modifier = Modifier.fillMaxSize(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                Text(
-                    text = formatPitch(pitchHalves, pitchUnit),
-                    style = if (compact) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.headlineLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
-                )
-                if (pitchHalves != 0) {
-                    Text(
-                        text = context.getString(R.string.reset),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                    )
-                }
-            }
-        }
-        PitchButton(
-            label = "+",
-            enabled = enabled,
-            buttonSize = if (compact) 52.dp else 60.dp,
-            onClick = onIncrease,
-        )
-    }
-}
-
 private enum class PlaybackMode {
     ORIGINAL,
     LIVE,
     AI,
 }
 
+@UnstableApi
 private fun createAiDraftVariant(
     context: Context,
     id: String,
@@ -3194,6 +3056,76 @@ private fun createAiDraftVariant(
 }
 
 @Composable
+private fun PlaybackAdjustmentControl(
+    title: String,
+    value: String,
+    enabled: Boolean,
+    resetEnabled: Boolean,
+    modifier: Modifier = Modifier,
+    onDecrease: () -> Unit,
+    onIncrease: () -> Unit,
+    onReset: () -> Unit,
+) {
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
+        Spacer(Modifier.height(2.dp))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Surface(
+                onClick = onDecrease,
+                enabled = enabled,
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                modifier = Modifier.size(width = 28.dp, height = 30.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                    Text("−", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+                }
+            }
+            Surface(
+                onClick = onReset,
+                enabled = enabled && resetEnabled,
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                modifier = Modifier.size(width = 44.dp, height = 30.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                    Text(
+                        text = value,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                    )
+                }
+            }
+            Surface(
+                onClick = onIncrease,
+                enabled = enabled,
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                modifier = Modifier.size(width = 28.dp, height = 30.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                    Text("+", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun PlaybackTransportControls(
     modifier: Modifier = Modifier,
     enabled: Boolean,
@@ -3202,12 +3134,12 @@ private fun PlaybackTransportControls(
     onTogglePlayback: () -> Unit,
     onSkipForward: () -> Unit,
 ) {
-    val controlSize = 56.dp
-    val iconSize = 30.dp
-    val playSize = 64.dp
+    val controlSize = 34.dp
+    val iconSize = 22.dp
+    val playSize = 46.dp
     Row(
         modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
+        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Surface(
@@ -3305,34 +3237,6 @@ private fun AiStemVolumeControl(
     }
 }
 
-@Composable
-private fun PitchButton(
-    label: String,
-    enabled: Boolean = true,
-    buttonSize: androidx.compose.ui.unit.Dp = 64.dp,
-    onClick: () -> Unit,
-) {
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-        modifier = Modifier.size(buttonSize),
-    ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.displaySmall,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary,
-            )
-        }
-    }
-}
-
 private fun formatPitch(quarterTones: Int, unit: PitchShiftUnit): String {
     if (quarterTones == 0) return "0"
     val sign = if (quarterTones > 0) "+" else "−"
@@ -3356,6 +3260,9 @@ private fun formatTime(ms: Int): String {
 private fun formatMegabytes(bytes: Long, locale: Locale): String =
     String.format(locale, "%.1f", bytes.coerceAtLeast(0L) / (1024f * 1024f))
 
+private const val MIN_PLAYBACK_SPEED_PERCENT = 75
+private const val MAX_PLAYBACK_SPEED_PERCENT = 125
+private const val PLAYBACK_SPEED_STEP_PERCENT = 5
 private const val MIN_PLAYBACK_LOOP_MS = 500
 private const val PLAYBACK_LOOP_CHECK_INTERVAL_MS = 25L
 private const val SHARE_FILE_MAX_AGE_MS = 7L * 24L * 60L * 60L * 1_000L
