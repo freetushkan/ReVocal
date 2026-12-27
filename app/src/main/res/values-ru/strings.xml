@@ -231,4 +231,12 @@
     <string name="tag_year">Год</string>
     <string name="tag_genre">Жанр</string>
     <string name="file_name_from_tags">Имя файла по исполнителю и композиции</string>
+    <string name="pitch_settings">Настройка тональности</string>
+    <string name="pitch_step">Шаг</string>
+    <string name="pitch_step_whole">Целый</string>
+    <string name="pitch_step_half">Половина</string>
+    <string name="pitch_step_quarter">Четверть</string>
+    <string name="pitch_unit">Единица</string>
+    <string name="pitch_unit_tone">Тон</string>
+    <string name="pitch_unit_semitone">Полутон</string>
 </resources>

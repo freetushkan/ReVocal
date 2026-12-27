@@ -126,6 +126,8 @@ import com.freetushkan.revocal.audio.AudioTagEditor
 import com.freetushkan.revocal.audio.PlayerController
 import com.freetushkan.revocal.data.AppLanguage
 import com.freetushkan.revocal.data.AudioTags
+import com.freetushkan.revocal.data.PitchShiftSettings
+import com.freetushkan.revocal.data.PitchShiftUnit
 import com.freetushkan.revocal.util.AppLogger
 import java.io.File
 import java.util.Locale
@@ -155,6 +157,7 @@ fun PlayerScreen(
     visible: Boolean = true,
     openAiTab: Boolean = false,
     exportSettings: AudioExportSettings,
+    pitchSettings: PitchShiftSettings,
     initialTrackTags: AudioTags,
     trackTagsEdited: Boolean,
     onRenameTrack: (String, AudioTags) -> Unit,
@@ -193,7 +196,7 @@ fun PlayerScreen(
     var durationMs by remember { mutableIntStateOf(0) }
     var loopStartMs by remember { mutableIntStateOf(0) }
     var loopEndMs by remember { mutableIntStateOf(0) }
-    var pitchHalves by remember { mutableIntStateOf(0) }
+    var pitchHalves by remember(uri) { mutableIntStateOf(0) }
     var isSeeking by remember { mutableStateOf(false) }
     var selectedMode by remember(uri) {
         mutableStateOf(if (openAiTab && aiAvailableOnDevice) PlaybackMode.AI else PlaybackMode.LIVE)
@@ -323,6 +326,25 @@ fun PlayerScreen(
             .putInt("range-end:$uri", endMs)
             .apply()
     }
+
+    fun changePitch(direction: Int) {
+        val nextPitch = (pitchHalves + direction * pitchSettings.stepInQuarterTones)
+            .coerceIn(-24, 24)
+        pitchHalves = nextPitch
+        trackPlaybackPreferences.edit().putInt("pitch:$uri", nextPitch).apply()
+        controller.setPitchHalves(nextPitch)
+    }
+
+    fun resetPitch() {
+        pitchHalves = 0
+        trackPlaybackPreferences.edit().putInt("pitch:$uri", 0).apply()
+        controller.setPitchHalves(0)
+    }
+
+    fun isProfileBeingProcessed(profileId: String): Boolean =
+        aiProcessing && activeQueueTask?.let { task ->
+            task.id == profileId || task.combineWithProfileId == profileId
+        } == true
 
     val normalizedExportSettings = exportSettings.normalized(AudioExporter.hasOpusEncoder())
     val suggestedOutputName = remember(title, normalizedExportSettings) {
@@ -668,6 +690,8 @@ fun PlayerScreen(
 
         loopStartMs = trackPlaybackPreferences.getInt("range-start:$uri", 0).coerceAtLeast(0)
         loopEndMs = trackPlaybackPreferences.getInt("range-end:$uri", 0).coerceAtLeast(0)
+        pitchHalves = trackPlaybackPreferences.getInt("pitch:$uri", 0).coerceIn(-24, 24)
+        controller.setPitchHalves(pitchHalves)
         restoreSavedAiProfileOnEntry = preferredMode == PlaybackMode.AI && aiAvailableOnDevice
         trackUiStateLoaded = true
 
@@ -1162,10 +1186,42 @@ fun PlayerScreen(
         } else {
             null
         }
-        val draftTarget = draftProfileId?.takeIf { id ->
+        var requestedDraftProfileId = draftProfileId
+        var requestedDraftProfileName = draftProfileName
+        if (!addToCurrent && requestedDraftProfileId == null &&
+            aiResultsLoaded && aiCachedVariants.isEmpty()
+        ) {
+            val runNumberKey = "next-run:$uri"
+            val runNumber = aiProfilePreferences.getInt(runNumberKey, 1).coerceAtLeast(1)
+            aiProfilePreferences.edit().putInt(runNumberKey, runNumber + 1).apply()
+            val dateTime = java.text.SimpleDateFormat(
+                "yyyy-MM-dd HH:mm",
+                language.locale(),
+            ).format(java.util.Date())
+            val generatedName = context.getString(R.string.ai_run_name, runNumber, dateTime)
+            val draft = createAiDraftVariant(
+                context = context,
+                id = java.util.UUID.randomUUID().toString(),
+                name = generatedName,
+                settings = requestedSettings,
+                startMs = clipStart,
+                endMs = clipEnd,
+            )
+            aiCachedVariants = listOf(draft) + aiCachedVariants
+            aiResultsExpanded = true
+            aiOutputProfileId = draft.id
+            aiOutputSettingsKey = AiVocalRemover.settingsKey(requestedSettings)
+            aiOutputSettings = requestedSettings
+            aiOutputStartMs = clipStart
+            aiOutputEndMs = clipEnd
+            aiOutputSegments = emptyList()
+            requestedDraftProfileId = draft.id
+            requestedDraftProfileName = generatedName
+        }
+        val draftTarget = requestedDraftProfileId?.takeIf { id ->
             !addToCurrent && aiCachedVariants.any { it.id == id && it.isDraft }
         }
-        if (draftProfileId != null && draftTarget == null) return
+        if (requestedDraftProfileId != null && draftTarget == null) return
         if (addToCurrent && !hasUnprocessedAudio(clipStart, clipEnd, aiOutputSegments)) {
             return
         }
@@ -1179,7 +1235,7 @@ fun PlayerScreen(
         ) {
             aiAppendRequested = addToCurrent
             aiPendingDraftProfileId = draftTarget
-            aiPendingDraftProfileName = draftProfileName
+            aiPendingDraftProfileName = requestedDraftProfileName
             showAiDownloadConfirmation = true
             return
         }
@@ -1192,7 +1248,7 @@ fun PlayerScreen(
 
         val startPosition = controller.positionMs
         val resumePlayback = controller.playWhenReady || aiPreviewWantsPlayback
-        val profileName = draftProfileName?.takeIf { it.isNotBlank() } ?: run {
+        val profileName = requestedDraftProfileName?.takeIf { it.isNotBlank() } ?: run {
             val runNumberKey = "next-run:$uri"
             val runNumber = aiProfilePreferences.getInt(runNumberKey, aiCachedVariants.size + 1)
                 .coerceAtLeast(1)
@@ -1317,7 +1373,6 @@ fun PlayerScreen(
     fun selectCachedAiVariant(
         variant: AiSeparationVariant,
         preferredStartPositionMs: Int? = null,
-        preservePlaybackRange: Boolean = false,
         rememberMode: Boolean = true,
     ) {
         if (exportInProgress) return
@@ -1341,13 +1396,6 @@ fun PlayerScreen(
         aiOutputStartMs = if (variant.isDraft) loopStartMs else variant.startMs
         aiOutputEndMs = if (variant.isDraft) loopEndMs else variant.endMs
         aiOutputSegments = variant.processedSegments
-        if (!preservePlaybackRange && durationMs > 0 && !variant.isDraft) {
-            val minimumSpan = minOf(MIN_PLAYBACK_LOOP_MS, durationMs)
-            loopStartMs = variant.startMs.coerceIn(0, (durationMs - minimumSpan).coerceAtLeast(0))
-            loopEndMs = variant.endMs.coerceIn(loopStartMs + minimumSpan, durationMs)
-            controller.setPlaybackLoopRange(loopStartMs, loopEndMs)
-            rememberTrackRange(loopStartMs, loopEndMs)
-        }
         if (!variant.isDraft) rememberAiProfileSelection(variant.id)
         selectedMode = PlaybackMode.AI
         val selectedPosition = positionBeforeSelection.coerceIn(
@@ -1374,21 +1422,13 @@ fun PlayerScreen(
             language.locale(),
         ).format(java.util.Date())
         val profileName = context.getString(R.string.ai_run_name, runNumber, dateTime)
-        val draftId = java.util.UUID.randomUUID().toString()
-        val draftFiles = File(context.cacheDir, "ai-drafts")
-        val draft = AiSeparationVariant(
-            settings = settings,
-            files = com.freetushkan.revocal.audio.AiSeparationFiles(
-                File(draftFiles, "$draftId-music.m4a"),
-                File(draftFiles, "$draftId-vocals.m4a"),
-            ),
-            id = draftId,
+        val draft = createAiDraftVariant(
+            context = context,
+            id = java.util.UUID.randomUUID().toString(),
             name = profileName,
+            settings = settings,
             startMs = loopStartMs,
             endMs = loopEndMs,
-            createdAt = System.currentTimeMillis(),
-            processedSegments = emptyList(),
-            isDraft = true,
         )
         aiCachedVariants = listOf(draft) + aiCachedVariants
         aiResultsExpanded = true
@@ -1442,14 +1482,19 @@ fun PlayerScreen(
             if (restoreSavedAiProfileOnEntry && !aiProcessing) {
                 restoreSavedAiProfileOnEntry = false
                 val rememberedId = aiProfilePreferences.getString("last-profile:$uri", null)
-                val restoredVariant = cachedVariants.firstOrNull {
-                    it.id == rememberedId
-                } ?: cachedVariants.maxByOrNull { it.createdAt }
+                val rememberedVariant = cachedVariants.firstOrNull { it.id == rememberedId }
+                val newestVariant = cachedVariants.maxByOrNull { it.createdAt }
+                val restoredVariant = when {
+                    rememberedVariant == null -> newestVariant
+                    newestVariant == null -> rememberedVariant
+                    newestVariant.id != rememberedVariant.id &&
+                        newestVariant.createdAt >= rememberedVariant.createdAt -> newestVariant
+                    else -> rememberedVariant
+                }
 
                 if (restoredVariant != null) {
                     selectCachedAiVariant(
                         restoredVariant,
-                        preservePlaybackRange = true,
                         rememberMode = false,
                     )
                 } else {
@@ -1582,10 +1627,12 @@ fun PlayerScreen(
                         val selectedVariant = aiCachedVariants.firstOrNull {
                             it.id == aiOutputProfileId
                         }
-                        val deleted = selectedVariant?.let { variant ->
-                            variant.isDraft ||
-                                AiVocalRemover.deleteCachedVariant(context, Uri.parse(uri), variant)
-                        } == true
+                        val deleted = selectedVariant
+                            ?.takeUnless { variant -> isProfileBeingProcessed(variant.id) }
+                            ?.let { variant ->
+                                variant.isDraft ||
+                                    AiVocalRemover.deleteCachedVariant(context, Uri.parse(uri), variant)
+                            } == true
                         if (selectedVariant != null && deleted) {
                             aiCachedVariants = aiCachedVariants.filterNot { it.id == selectedVariant.id }
                             aiOutputFile = null
@@ -2051,21 +2098,13 @@ fun PlayerScreen(
                 item(key = "pitch-control") {
                     PitchShiftPanel(
                         pitchHalves = pitchHalves,
+                        pitchUnit = pitchSettings.unit,
                         compact = false,
                         enabled = canControlPlayback,
                         modifier = Modifier.fillMaxWidth(),
-                        onDecrease = {
-                            pitchHalves = (pitchHalves - 1).coerceAtLeast(-24)
-                            controller.setPitchHalves(pitchHalves)
-                        },
-                        onIncrease = {
-                            pitchHalves = (pitchHalves + 1).coerceAtMost(24)
-                            controller.setPitchHalves(pitchHalves)
-                        },
-                        onReset = {
-                            pitchHalves = 0
-                            controller.setPitchHalves(0)
-                        },
+                        onDecrease = { changePitch(-1) },
+                        onIncrease = { changePitch(1) },
+                        onReset = { resetPitch() },
                     )
                     Spacer(Modifier.height(6.dp))
                 }
@@ -2245,21 +2284,13 @@ fun PlayerScreen(
                             ) {
                                 PitchShiftPanel(
                                     pitchHalves = pitchHalves,
+                                    pitchUnit = pitchSettings.unit,
                                     compact = true,
                                     enabled = canControlPlayback,
                                     modifier = Modifier.weight(1f).height(132.dp),
-                                    onDecrease = {
-                                        pitchHalves = (pitchHalves - 1).coerceAtLeast(-24)
-                                        controller.setPitchHalves(pitchHalves)
-                                    },
-                                    onIncrease = {
-                                        pitchHalves = (pitchHalves + 1).coerceAtMost(24)
-                                        controller.setPitchHalves(pitchHalves)
-                                    },
-                                    onReset = {
-                                        pitchHalves = 0
-                                        controller.setPitchHalves(0)
-                                    },
+                                    onDecrease = { changePitch(-1) },
+                                    onIncrease = { changePitch(1) },
+                                    onReset = { resetPitch() },
                                 )
                                 Surface(
                                     color = MaterialTheme.colorScheme.surface,
@@ -2695,6 +2726,7 @@ fun PlayerScreen(
                                 if (aiResultsExpanded) {
                                     aiCachedVariants.forEach { variant ->
                                         val isSelected = variant.id == aiOutputProfileId
+                                        val isProcessingVariant = isProfileBeingProcessed(variant.id)
                                         Surface(
                                             onClick = { selectCachedAiVariant(variant) },
                                             shape = RoundedCornerShape(14.dp),
@@ -2722,6 +2754,12 @@ fun PlayerScreen(
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis,
                                                     )
+                                                    if (isProcessingVariant) {
+                                                        CircularProgressIndicator(
+                                                            modifier = Modifier.size(18.dp),
+                                                            strokeWidth = 2.dp,
+                                                        )
+                                                    }
                                                     if (isSelected) {
                                                         IconButton(
                                                             onClick = {
@@ -2736,15 +2774,17 @@ fun PlayerScreen(
                                                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                                             )
                                                         }
-                                                        IconButton(
-                                                            onClick = { showDeleteAiConfirmation = true },
-                                                            modifier = Modifier.size(36.dp),
-                                                        ) {
-                                                            Icon(
-                                                                Icons.Default.Delete,
-                                                                contentDescription = context.getString(R.string.delete_selected_profile),
-                                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                            )
+                                                        if (!isProcessingVariant) {
+                                                            IconButton(
+                                                                onClick = { showDeleteAiConfirmation = true },
+                                                                modifier = Modifier.size(36.dp),
+                                                            ) {
+                                                                Icon(
+                                                                    Icons.Default.Delete,
+                                                                    contentDescription = context.getString(R.string.delete_selected_profile),
+                                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                )
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -2998,6 +3038,7 @@ fun PlayerScreen(
 @Composable
 private fun PitchShiftPanel(
     pitchHalves: Int,
+    pitchUnit: PitchShiftUnit,
     compact: Boolean,
     enabled: Boolean,
     modifier: Modifier = Modifier,
@@ -3024,6 +3065,7 @@ private fun PitchShiftPanel(
                 )
                 PitchAdjustControls(
                     pitchHalves = pitchHalves,
+                    pitchUnit = pitchUnit,
                     compact = true,
                     enabled = enabled,
                     modifier = Modifier.align(Alignment.Center),
@@ -3045,6 +3087,7 @@ private fun PitchShiftPanel(
                 Spacer(Modifier.height(10.dp))
                 PitchAdjustControls(
                     pitchHalves = pitchHalves,
+                    pitchUnit = pitchUnit,
                     compact = false,
                     enabled = enabled,
                     onDecrease = onDecrease,
@@ -3059,6 +3102,7 @@ private fun PitchShiftPanel(
 @Composable
 private fun PitchAdjustControls(
     pitchHalves: Int,
+    pitchUnit: PitchShiftUnit,
     compact: Boolean,
     enabled: Boolean,
     modifier: Modifier = Modifier,
@@ -3093,7 +3137,7 @@ private fun PitchAdjustControls(
                 verticalArrangement = Arrangement.Center,
             ) {
                 Text(
-                    text = formatPitch(pitchHalves),
+                    text = formatPitch(pitchHalves, pitchUnit),
                     style = if (compact) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.headlineLarge,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary,
@@ -3122,6 +3166,31 @@ private enum class PlaybackMode {
     ORIGINAL,
     LIVE,
     AI,
+}
+
+private fun createAiDraftVariant(
+    context: Context,
+    id: String,
+    name: String,
+    settings: AiSeparationSettings,
+    startMs: Int,
+    endMs: Int,
+): AiSeparationVariant {
+    val draftFiles = File(context.cacheDir, "ai-drafts")
+    return AiSeparationVariant(
+        settings = settings,
+        files = com.freetushkan.revocal.audio.AiSeparationFiles(
+            File(draftFiles, "$id-music.m4a"),
+            File(draftFiles, "$id-vocals.m4a"),
+        ),
+        id = id,
+        name = name,
+        startMs = startMs,
+        endMs = endMs,
+        createdAt = System.currentTimeMillis(),
+        processedSegments = emptyList(),
+        isDraft = true,
+    )
 }
 
 @Composable
@@ -3264,18 +3333,19 @@ private fun PitchButton(
     }
 }
 
-private fun formatPitch(halves: Int): String {
-    if (halves == 0) return "0"
-    val sign = if (halves > 0) "+" else "−"
-    val quarterTones = abs(halves)
-    val wholeTones = quarterTones / 4
-    val fraction = when (quarterTones % 4) {
-        1 -> "¼"
-        2 -> "½"
+private fun formatPitch(quarterTones: Int, unit: PitchShiftUnit): String {
+    if (quarterTones == 0) return "0"
+    val sign = if (quarterTones > 0) "+" else "−"
+    val divisor = if (unit == PitchShiftUnit.SEMITONE) 2 else 4
+    val absoluteValue = abs(quarterTones)
+    val wholeUnits = absoluteValue / divisor
+    val fraction = when (absoluteValue % divisor) {
+        1 -> if (unit == PitchShiftUnit.SEMITONE) "½" else "¼"
+        2 -> if (unit == PitchShiftUnit.SEMITONE) "" else "½"
         3 -> "¾"
         else -> ""
     }
-    return "$sign$wholeTones$fraction"
+    return "$sign$wholeUnits$fraction"
 }
 
 private fun formatTime(ms: Int): String {

@@ -231,4 +231,12 @@
     <string name="tag_year">Year</string>
     <string name="tag_genre">Genre</string>
     <string name="file_name_from_tags">Use artist and title as file name</string>
+    <string name="pitch_settings">Pitch adjustment</string>
+    <string name="pitch_step">Step</string>
+    <string name="pitch_step_whole">Whole</string>
+    <string name="pitch_step_half">Half</string>
+    <string name="pitch_step_quarter">Quarter</string>
+    <string name="pitch_unit">Unit</string>
+    <string name="pitch_unit_tone">Tone</string>
+    <string name="pitch_unit_semitone">Semitone</string>
 </resources>
