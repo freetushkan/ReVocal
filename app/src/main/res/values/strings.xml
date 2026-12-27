@@ -26,6 +26,7 @@
     <string name="pitch_shift">Pitch</string>
     <string name="more_actions">More actions</string>
     <string name="reset">Reset</string>
+    <string name="restore_previous_value">Restore</string>
     <string name="playback_range_from">From %1$s</string>
     <string name="playback_range_to">To %1$s</string>
     <string name="back_5_seconds">Back 5 seconds</string>

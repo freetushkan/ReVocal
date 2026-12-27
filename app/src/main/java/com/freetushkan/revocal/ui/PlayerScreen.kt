@@ -203,7 +203,9 @@ fun PlayerScreen(
     var loopStartMs by remember { mutableIntStateOf(0) }
     var loopEndMs by remember { mutableIntStateOf(0) }
     var pitchHalves by remember(uri) { mutableIntStateOf(0) }
+    var lastCustomPitchHalves by remember(uri) { mutableIntStateOf(0) }
     var playbackSpeedPercent by remember(uri) { mutableIntStateOf(100) }
+    var lastCustomPlaybackSpeedPercent by remember(uri) { mutableIntStateOf(100) }
     var isSeeking by remember { mutableStateOf(false) }
     var selectedMode by remember(uri) {
         mutableStateOf(if (openAiTab && aiAvailableOnDevice) PlaybackMode.AI else PlaybackMode.LIVE)
@@ -334,32 +336,52 @@ fun PlayerScreen(
             .apply()
     }
 
-    fun changePitch(direction: Int) {
-        val nextPitch = (pitchHalves + direction * pitchSettings.stepInQuarterTones)
-            .coerceIn(-24, 24)
+    fun rememberTrackPosition(position: Int = controller.positionMs) {
+        if (!trackUiStateLoaded || durationMs <= 0) return
+        val safePosition = position.coerceIn(0, (durationMs - 1).coerceAtLeast(0))
+        trackPlaybackPreferences.edit().putInt("position:$uri", safePosition).apply()
+    }
+
+    fun setPitchValue(value: Int) {
+        val nextPitch = value.coerceIn(-24, 24)
         pitchHalves = nextPitch
-        trackPlaybackPreferences.edit().putInt("pitch:$uri", nextPitch).apply()
+        val editor = trackPlaybackPreferences.edit().putInt("pitch:$uri", nextPitch)
+        if (nextPitch != 0) {
+            lastCustomPitchHalves = nextPitch
+            editor.putInt("pitch-last-custom:$uri", nextPitch)
+        }
+        editor.apply()
         controller.setPitchHalves(nextPitch)
     }
 
-    fun resetPitch() {
-        pitchHalves = 0
-        trackPlaybackPreferences.edit().putInt("pitch:$uri", 0).apply()
-        controller.setPitchHalves(0)
+    fun changePitch(direction: Int) {
+        val nextPitch = pitchHalves + direction * pitchSettings.stepInQuarterTones
+        setPitchValue(nextPitch)
     }
 
-    fun changePlaybackSpeed(direction: Int) {
-        val nextSpeed = (playbackSpeedPercent + direction * PLAYBACK_SPEED_STEP_PERCENT)
-            .coerceIn(MIN_PLAYBACK_SPEED_PERCENT, MAX_PLAYBACK_SPEED_PERCENT)
+    fun togglePitch() {
+        setPitchValue(if (pitchHalves == 0) lastCustomPitchHalves else 0)
+    }
+
+    fun setPlaybackSpeedValue(value: Int) {
+        val nextSpeed = value.coerceIn(MIN_PLAYBACK_SPEED_PERCENT, MAX_PLAYBACK_SPEED_PERCENT)
         playbackSpeedPercent = nextSpeed
-        trackPlaybackPreferences.edit().putInt("speed-percent:$uri", nextSpeed).apply()
+        val editor = trackPlaybackPreferences.edit().putInt("speed-percent:$uri", nextSpeed)
+        if (nextSpeed != 100) {
+            lastCustomPlaybackSpeedPercent = nextSpeed
+            editor.putInt("speed-percent-last-custom:$uri", nextSpeed)
+        }
+        editor.apply()
         controller.setPlaybackSpeed(nextSpeed / 100f)
     }
 
-    fun resetPlaybackSpeed() {
-        playbackSpeedPercent = 100
-        trackPlaybackPreferences.edit().putInt("speed-percent:$uri", 100).apply()
-        controller.setPlaybackSpeed(1f)
+    fun changePlaybackSpeed(direction: Int) {
+        val nextSpeed = playbackSpeedPercent + direction * PLAYBACK_SPEED_STEP_PERCENT
+        setPlaybackSpeedValue(nextSpeed)
+    }
+
+    fun togglePlaybackSpeed() {
+        setPlaybackSpeedValue(if (playbackSpeedPercent == 100) lastCustomPlaybackSpeedPercent else 100)
     }
 
     fun isProfileBeingProcessed(profileId: String): Boolean =
@@ -712,11 +734,28 @@ fun PlayerScreen(
 
         loopStartMs = trackPlaybackPreferences.getInt("range-start:$uri", 0).coerceAtLeast(0)
         loopEndMs = trackPlaybackPreferences.getInt("range-end:$uri", 0).coerceAtLeast(0)
-        pitchHalves = trackPlaybackPreferences.getInt("pitch:$uri", 0).coerceIn(-24, 24)
-        playbackSpeedPercent = trackPlaybackPreferences.getInt("speed-percent:$uri", 100)
+        val savedPitch = trackPlaybackPreferences.getInt("pitch:$uri", 0).coerceIn(-24, 24)
+        pitchHalves = savedPitch
+        lastCustomPitchHalves = trackPlaybackPreferences
+            .getInt("pitch-last-custom:$uri", savedPitch)
+            .coerceIn(-24, 24)
+            .let { if (it != 0) it else savedPitch }
+        val savedSpeed = trackPlaybackPreferences.getInt("speed-percent:$uri", 100)
             .coerceIn(MIN_PLAYBACK_SPEED_PERCENT, MAX_PLAYBACK_SPEED_PERCENT)
+        playbackSpeedPercent = savedSpeed
+        lastCustomPlaybackSpeedPercent = trackPlaybackPreferences
+            .getInt("speed-percent-last-custom:$uri", savedSpeed)
+            .coerceIn(MIN_PLAYBACK_SPEED_PERCENT, MAX_PLAYBACK_SPEED_PERCENT)
+            .let { if (it != 100) it else savedSpeed }
         restoreSavedAiProfileOnEntry = preferredMode == PlaybackMode.AI && aiAvailableOnDevice
         trackUiStateLoaded = true
+
+        val savedPosition = trackPlaybackPreferences.getInt("position:$uri", 0).coerceAtLeast(0)
+        val restoredPosition = if (loopEndMs > loopStartMs) {
+            savedPosition.coerceIn(loopStartMs, (loopEndMs - 1).coerceAtLeast(loopStartMs))
+        } else {
+            savedPosition
+        }
 
         durationMs = 0
         positionMs = 0
@@ -724,15 +763,16 @@ fun PlayerScreen(
         // Release the previous track's AI composition before restoring this track's
         // parameters. Otherwise the setters can rebuild the old composition during
         // track navigation, using stale segment URIs and durations.
-        controller.open(uri, playWhenReady = false) {
+        controller.open(uri, startPositionMs = restoredPosition, playWhenReady = false) {
             syncPlaybackTimeline()
         }
         controller.setPitchHalves(pitchHalves)
         controller.setPlaybackSpeed(playbackSpeedPercent / 100f)
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(uri) {
         var lastUiRefreshMs = 0L
+        var lastPositionSaveMs = 0L
         while (true) {
             controller.enforcePlaybackLoop()
             val now = SystemClock.elapsedRealtime()
@@ -746,6 +786,10 @@ fun PlayerScreen(
                 }
                 isPlaying = controller.isPlaying
                 lastUiRefreshMs = now
+            }
+            if (now - lastPositionSaveMs >= 1_000L) {
+                rememberTrackPosition()
+                lastPositionSaveMs = now
             }
             delay(PLAYBACK_LOOP_CHECK_INTERVAL_MS)
         }
@@ -805,8 +849,9 @@ fun PlayerScreen(
         aiEtaSeconds = -1L
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(uri) {
         onDispose {
+            rememberTrackPosition()
             // AI processing is owned by the application queue and survives this screen.
             controller.release()
         }
@@ -2291,12 +2336,19 @@ fun PlayerScreen(
                                 title = context.getString(R.string.pitch_shift),
                                 value = formatPitch(pitchHalves, pitchSettings.unit),
                                 enabled = canControlPlayback,
-                                resetEnabled = pitchHalves != 0,
+                                resetEnabled = pitchHalves != 0 || lastCustomPitchHalves != 0,
+                                resetLabel = context.getString(
+                                    if (pitchHalves == 0 && lastCustomPitchHalves != 0) {
+                                        R.string.restore_previous_value
+                                    } else {
+                                        R.string.reset
+                                    },
+                                ),
                                 isLandscape = isLandscape,
                                 modifier = Modifier.weight(1f),
                                 onDecrease = { changePitch(-1) },
                                 onIncrease = { changePitch(1) },
-                                onReset = { resetPitch() },
+                                onToggleReset = { togglePitch() },
                             )
                             PlaybackTransportControls(
                                 isLandscape = isLandscape,
@@ -2321,12 +2373,22 @@ fun PlayerScreen(
                                     playbackSpeedPercent / 100f,
                                 ),
                                 enabled = canControlPlayback,
-                                resetEnabled = playbackSpeedPercent != 100,
+                                resetEnabled = playbackSpeedPercent != 100 ||
+                                    lastCustomPlaybackSpeedPercent != 100,
+                                resetLabel = context.getString(
+                                    if (playbackSpeedPercent == 100 &&
+                                        lastCustomPlaybackSpeedPercent != 100
+                                    ) {
+                                        R.string.restore_previous_value
+                                    } else {
+                                        R.string.reset
+                                    },
+                                ),
                                 isLandscape = isLandscape,
                                 modifier = Modifier.weight(1f),
                                 onDecrease = { changePlaybackSpeed(-1) },
                                 onIncrease = { changePlaybackSpeed(1) },
-                                onReset = { resetPlaybackSpeed() },
+                                onToggleReset = { togglePlaybackSpeed() },
                             )
                         }
                         Spacer(Modifier.height(if (isLandscape) 4.dp else 8.dp))
@@ -3068,11 +3130,12 @@ private fun PlaybackAdjustmentControl(
     value: String,
     enabled: Boolean,
     resetEnabled: Boolean,
+    resetLabel: String,
     isLandscape: Boolean,
     modifier: Modifier = Modifier,
     onDecrease: () -> Unit,
     onIncrease: () -> Unit,
-    onReset: () -> Unit,
+    onToggleReset: () -> Unit,
 ) {
     val narrowScreen = LocalConfiguration.current.screenWidthDp < 350
     val stepWidth = when {
@@ -3141,7 +3204,7 @@ private fun PlaybackAdjustmentControl(
                 }
             }
             Surface(
-                onClick = onReset,
+                onClick = onToggleReset,
                 enabled = enabled && resetEnabled,
                 shape = RoundedCornerShape(10.dp),
                 color = MaterialTheme.colorScheme.primary.copy(alpha = if (resetEnabled) 0.14f else 0.08f),
@@ -3161,7 +3224,7 @@ private fun PlaybackAdjustmentControl(
                     )
                     if (resetEnabled) {
                         Text(
-                            text = LocalContext.current.getString(R.string.reset),
+                            text = resetLabel,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary,
                             maxLines = 1,

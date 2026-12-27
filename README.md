@@ -14,8 +14,9 @@ Adjust pitch, trim segments with A–B markers, and save or share your edited au
   - **Original** — play the untouched audio.
   - **Suppression** — reduce centered stereo content in real time (L − R). This uses phase cancellation rather than vocal recognition, targeting the center channel where vocals usually sit.
   - **AI-split** — separate the audio into music and vocal stems with UVR-MDX-Net (Voc_FT). The synchronized stems have independent volume controls.
-- 🎚 **Pitch control** — adjust pitch in half-semitone steps across a ±1-octave range.
-- 🧭 **Per-track playback state** — the selected playback mode and A–B loop range are restored when you reopen each track.
+- 🎚 **Pitch and speed controls** — adjust pitch across a ±1-octave range and change playback speed from 0.75× to 1.25× without changing pitch.
+- 🎤 **Smart vocal pitch** — preserves vocal character more naturally when shifting AI-separated vocals; enabled by default.
+- 🧭 **Per-track playback state** — the selected mode, A–B loop range and last playback position are restored when you reopen each track.
 - ✂️ **A–B range and trimming** — set the start and end of a section, loop that range during playback, and export only the selected part. Trimming works in Original mode too, no audio effect is required.
 - 💾 **Save and share** — export the current audio with the selected pitch and playback range, or save/share an AI mix using the current music and vocal levels. Choose AAC/M4A, Opus/OGG (when the device supports encoding it), or uncompressed WAV, plus bitrate where applicable, sample rate and mono/stereo output.
 - 🏷 **Audio tags** — optionally set artist, title, album, track number, year and genre. ReVocal tries to read existing tags and embeds your chosen values in exported files.
