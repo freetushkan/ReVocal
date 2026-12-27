@@ -189,6 +189,10 @@ fun PlayerScreen(
         PlayerController(context, smartVocalPitch = pitchSettings.smartVocalPitch)
     }
 
+    LaunchedEffect(pitchSettings.smartVocalPitch) {
+        controller.setSmartVocalPitch(pitchSettings.smartVocalPitch)
+    }
+
     LaunchedEffect(uri) {
         AppLogger.i("Player", "Opened audio track: $title")
     }

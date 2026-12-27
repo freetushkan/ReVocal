@@ -43,7 +43,7 @@ class PlayerController(
     smartVocalPitch: Boolean = false,
 ) {
     private val appContext = context.applicationContext
-    private val smartVocalPitchEnabled = smartVocalPitch && SignalsmithPitchNative.isAvailable()
+    private var smartVocalPitchEnabled = smartVocalPitch && SignalsmithPitchNative.isAvailable()
     private val smartVocalPitchActive: Boolean
         get() = smartVocalPitchEnabled && currentPitchHalves != 0
 
@@ -930,6 +930,22 @@ class PlayerController(
         vocalsVolume = vocals.coerceIn(0f, 1f)
         musicGainProcessors.forEach { it.setGain(musicVolume) }
         vocalsGainProcessors.forEach { it.setGain(vocalsVolume) }
+    }
+
+    fun setSmartVocalPitch(enabled: Boolean) {
+        val processorAvailable = !enabled || SignalsmithPitchNative.isAvailable()
+        val nextEnabled = enabled && processorAvailable
+        if (enabled && !processorAvailable) {
+            AppLogger.w("Audio", "Smart vocal pitch was requested but the native processor is unavailable.")
+        }
+        if (nextEnabled == smartVocalPitchEnabled) return
+
+        // Rebuild the active AI stem pipeline at its current source position so
+        // changing this app setting takes effect without restarting the track.
+        val stemPosition = if (currentPitchHalves != 0) currentStemTimelinePositionOrNull() else null
+        smartVocalPitchEnabled = nextEnabled
+        AppLogger.i("Audio", "Smart vocal pitch enabled=$smartVocalPitchEnabled")
+        stemPosition?.let(::rebuildStemPlayerAt)
     }
 
     fun setPitchHalves(halves: Int) {
