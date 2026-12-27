@@ -709,19 +709,22 @@ fun PlayerScreen(
         loopStartMs = trackPlaybackPreferences.getInt("range-start:$uri", 0).coerceAtLeast(0)
         loopEndMs = trackPlaybackPreferences.getInt("range-end:$uri", 0).coerceAtLeast(0)
         pitchHalves = trackPlaybackPreferences.getInt("pitch:$uri", 0).coerceIn(-24, 24)
-        controller.setPitchHalves(pitchHalves)
         playbackSpeedPercent = trackPlaybackPreferences.getInt("speed-percent:$uri", 100)
             .coerceIn(MIN_PLAYBACK_SPEED_PERCENT, MAX_PLAYBACK_SPEED_PERCENT)
-        controller.setPlaybackSpeed(playbackSpeedPercent / 100f)
         restoreSavedAiProfileOnEntry = preferredMode == PlaybackMode.AI && aiAvailableOnDevice
         trackUiStateLoaded = true
 
         durationMs = 0
         positionMs = 0
         controller.resetPlaybackLoopRange()
+        // Release the previous track's AI composition before restoring this track's
+        // parameters. Otherwise the setters can rebuild the old composition during
+        // track navigation, using stale segment URIs and durations.
         controller.open(uri, playWhenReady = false) {
             syncPlaybackTimeline()
         }
+        controller.setPitchHalves(pitchHalves)
+        controller.setPlaybackSpeed(playbackSpeedPercent / 100f)
     }
 
     LaunchedEffect(Unit) {
