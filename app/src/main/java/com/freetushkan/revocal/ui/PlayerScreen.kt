@@ -2280,7 +2280,7 @@ fun PlayerScreen(
                         Spacer(Modifier.height(8.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             PlaybackAdjustmentControl(
@@ -2294,7 +2294,7 @@ fun PlayerScreen(
                                 onReset = { resetPitch() },
                             )
                             PlaybackTransportControls(
-                                modifier = Modifier.weight(1.15f),
+                                modifier = Modifier.weight(1f),
                                 enabled = canControlPlayback,
                                 isPlaying = isPlaying,
                                 onSkipBack = { controller.skip(-5_000) },
@@ -3066,6 +3066,11 @@ private fun PlaybackAdjustmentControl(
     onIncrease: () -> Unit,
     onReset: () -> Unit,
 ) {
+    val narrowScreen = LocalConfiguration.current.screenWidthDp < 350
+    val stepButtonWidth = if (narrowScreen) 22.dp else 28.dp
+    val valueWidth = if (narrowScreen) 36.dp else 42.dp
+    val controlHeight = if (narrowScreen) 28.dp else 30.dp
+
     Column(
         modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -3079,7 +3084,7 @@ private fun PlaybackAdjustmentControl(
         )
         Spacer(Modifier.height(2.dp))
         Row(
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (narrowScreen) 1.dp else 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Surface(
@@ -3087,7 +3092,7 @@ private fun PlaybackAdjustmentControl(
                 enabled = enabled,
                 shape = RoundedCornerShape(8.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                modifier = Modifier.size(width = 28.dp, height = 30.dp),
+                modifier = Modifier.size(width = stepButtonWidth, height = controlHeight),
             ) {
                 Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                     Text("−", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
@@ -3098,7 +3103,7 @@ private fun PlaybackAdjustmentControl(
                 enabled = enabled && resetEnabled,
                 shape = RoundedCornerShape(8.dp),
                 color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                modifier = Modifier.size(width = 44.dp, height = 30.dp),
+                modifier = Modifier.size(width = valueWidth, height = controlHeight),
             ) {
                 Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                     Text(
@@ -3115,7 +3120,7 @@ private fun PlaybackAdjustmentControl(
                 enabled = enabled,
                 shape = RoundedCornerShape(8.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                modifier = Modifier.size(width = 28.dp, height = 30.dp),
+                modifier = Modifier.size(width = stepButtonWidth, height = controlHeight),
             ) {
                 Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                     Text("+", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
@@ -3134,12 +3139,13 @@ private fun PlaybackTransportControls(
     onTogglePlayback: () -> Unit,
     onSkipForward: () -> Unit,
 ) {
-    val controlSize = 34.dp
-    val iconSize = 22.dp
-    val playSize = 46.dp
+    val narrowScreen = LocalConfiguration.current.screenWidthDp < 350
+    val controlSize = if (narrowScreen) 24.dp else 28.dp
+    val iconSize = if (narrowScreen) 16.dp else 19.dp
+    val playSize = if (narrowScreen) 36.dp else 40.dp
     Row(
         modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+        horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Surface(
@@ -3175,7 +3181,7 @@ private fun PlaybackTransportControls(
                         if (isPlaying) R.string.pause else R.string.play,
                     ),
                     tint = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier.size(34.dp),
+                    modifier = Modifier.size(if (narrowScreen) 22.dp else 26.dp),
                 )
             }
         }
