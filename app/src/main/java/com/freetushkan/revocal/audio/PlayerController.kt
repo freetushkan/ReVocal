@@ -37,8 +37,20 @@ import kotlin.math.pow
  */
 @androidx.annotation.OptIn(markerClass = [ExperimentalApi::class])
 @UnstableApi
-class PlayerController(context: Context) {
+class PlayerController(
+    context: Context,
+    smartVocalPitch: Boolean = false,
+) {
     private val appContext = context.applicationContext
+    private val smartVocalPitchEnabled = smartVocalPitch && SignalsmithPitchNative.isAvailable()
+    private val smartVocalPitchActive: Boolean
+        get() = smartVocalPitchEnabled && currentPitchHalves != 0
+
+    init {
+        if (smartVocalPitch && !smartVocalPitchEnabled) {
+            AppLogger.w("Audio", "Smart vocal pitch was requested but the native processor is unavailable.")
+        }
+    }
     private val centerProcessor = CenterChannelAudioProcessor()
 
     /** Source timeline / audible source player in Original and Fast modes. */
@@ -292,23 +304,31 @@ class PlayerController(context: Context) {
         musicGainProcessors = musicGains
         vocalsGainProcessors = vocalsGains
 
-        // CompositionPlayer 1.11.1 does not support PlaybackParameters. Apply the same
-        // pitch-preserving time stretch to both inputs before they enter the shared mixer.
+        // One CompositionPlayer keeps the shared timeline/mixer. Music stays on its current
+        // Sonic path; optional formant-aware processing replaces pitch shifting on AI vocals.
         val pitchRatio = playbackParameters().pitch
+        val smartPitchActive = smartVocalPitchActive
         fun editedStem(
             uri: String,
             gainProcessors: MutableList<StemGainAudioProcessor>,
             targetVolume: Float,
             durationUs: Long,
+            isVocalStem: Boolean,
         ): EditedMediaItem {
             val gainProcessor = StemGainAudioProcessor(targetVolume)
             gainProcessors += gainProcessor
+            val processors = mutableListOf<AudioProcessor>()
+            if (smartPitchActive && isVocalStem) {
+                processors += VocalFormantPitchAudioProcessor(currentPitchHalves)
+            }
             val pitchProcessor = SonicAudioProcessor().apply {
                 setSpeed(currentPlaybackSpeed)
-                setPitch(pitchRatio)
+                setPitch(if (smartPitchActive && isVocalStem) 1f else pitchRatio)
             }
+            processors += pitchProcessor
+            processors += gainProcessor
             return EditedMediaItem.Builder(MediaItem.fromUri(uri))
-                .setEffects(Effects(listOf(pitchProcessor, gainProcessor), emptyList()))
+                .setEffects(Effects(processors, emptyList()))
                 .setDurationUs(durationUs)
                 .build()
         }
@@ -324,7 +344,7 @@ class PlayerController(context: Context) {
                     } else {
                         musicSegmentDurationsUs[index]
                     }
-                    editedStem(itemUri, musicGains, musicVolume, itemDurationUs)
+                    editedStem(itemUri, musicGains, musicVolume, itemDurationUs, isVocalStem = false)
                 },
             ),
             EditedMediaItemSequence.withAudioFrom(
@@ -334,7 +354,7 @@ class PlayerController(context: Context) {
                     } else {
                         vocalsSegmentDurationsUs[index]
                     }
-                    editedStem(itemUri, vocalsGains, vocalsVolume, itemDurationUs)
+                    editedStem(itemUri, vocalsGains, vocalsVolume, itemDurationUs, isVocalStem = true)
                 },
             ),
         )
@@ -376,6 +396,7 @@ class PlayerController(context: Context) {
         musicGainProcessors = musicGains
         vocalsGainProcessors = vocalsGains
         val pitchRatio = playbackParameters().pitch
+        val smartPitchActive = smartVocalPitchActive
 
         fun sourceItem(startMs: Int, endMs: Int, gain: Float): EditedMediaItem {
             require(endMs > startMs)
@@ -419,15 +440,21 @@ class PlayerController(context: Context) {
                         .build(),
                 )
                 .build()
+            val processors = mutableListOf<AudioProcessor>()
+            if (smartPitchActive && !isMusic) {
+                processors += VocalFormantPitchAudioProcessor(currentPitchHalves)
+            }
             val pitchProcessor = SonicAudioProcessor().apply {
                 setSpeed(currentPlaybackSpeed)
-                setPitch(pitchRatio)
+                setPitch(if (smartPitchActive && !isMusic) 1f else pitchRatio)
             }
             val gainProcessor = StemGainAudioProcessor(if (isMusic) musicVolume else vocalsVolume)
             if (isMusic) musicGains += gainProcessor else vocalsGains += gainProcessor
+            processors += pitchProcessor
+            processors += gainProcessor
             return EditedMediaItem.Builder(mediaItem)
                 .setRemoveVideo(true)
-                .setEffects(Effects(listOf(pitchProcessor, gainProcessor), emptyList()))
+                .setEffects(Effects(processors, emptyList()))
                 .setDurationUs(mediaDurationUs)
                 .build()
         }

@@ -303,6 +303,31 @@ fun SettingsScreen(
                         label = { Text(context.getString(R.string.pitch_unit_semitone)) },
                     )
                 }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            context.getString(R.string.smart_vocal_pitch),
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                        Text(
+                            context.getString(R.string.smart_vocal_pitch_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = current.smartVocalPitch,
+                        onCheckedChange = {
+                            onPitchSettingsChange(current.copy(smartVocalPitch = it))
+                        },
+                    )
+                }
             }
 
             SettingsSection(title = context.getString(R.string.export_settings)) {

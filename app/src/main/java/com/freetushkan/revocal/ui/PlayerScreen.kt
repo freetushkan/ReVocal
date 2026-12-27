@@ -185,7 +185,9 @@ fun PlayerScreen(
     val activeQueueTask = aiQueueTasks.firstOrNull { it.uri == uri }
     var aiQueueTaskId by remember(uri) { mutableStateOf<String?>(null) }
     var trackUiStateLoaded by remember(uri) { mutableStateOf(false) }
-    val controller = remember { PlayerController(context) }
+    val controller = remember {
+        PlayerController(context, smartVocalPitch = pitchSettings.smartVocalPitch)
+    }
 
     LaunchedEffect(uri) {
         AppLogger.i("Player", "Opened audio track: $title")

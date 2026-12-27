@@ -240,4 +240,6 @@
     <string name="pitch_unit">Unit</string>
     <string name="pitch_unit_tone">Tone</string>
     <string name="pitch_unit_semitone">Semitone</string>
+    <string name="smart_vocal_pitch">Smart vocal pitch</string>
+    <string name="smart_vocal_pitch_hint">Applies partial timbre correction to AI-separated vocals only. Music is unchanged.</string>
 </resources>

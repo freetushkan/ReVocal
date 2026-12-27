@@ -16,6 +16,7 @@ enum class PitchShiftStep {
 data class PitchShiftSettings(
     val step: PitchShiftStep = PitchShiftStep.WHOLE,
     val unit: PitchShiftUnit = PitchShiftUnit.SEMITONE,
+    val smartVocalPitch: Boolean = false,
 ) {
     val stepInQuarterTones: Int
         get() = when (unit) {
@@ -46,7 +47,8 @@ data class PitchShiftSettings(
             val unit = preferences.getString(KEY_UNIT, null)
                 ?.let { value -> PitchShiftUnit.entries.firstOrNull { it.name == value } }
                 ?: PitchShiftUnit.SEMITONE
-            return PitchShiftSettings(step, unit).normalized()
+            val smartVocalPitch = preferences.getBoolean(KEY_SMART_VOCAL_PITCH, false)
+            return PitchShiftSettings(step, unit, smartVocalPitch).normalized()
         }
 
         fun save(preferences: SharedPreferences, settings: PitchShiftSettings) {
@@ -54,10 +56,12 @@ data class PitchShiftSettings(
             preferences.edit()
                 .putString(KEY_STEP, normalized.step.name)
                 .putString(KEY_UNIT, normalized.unit.name)
+                .putBoolean(KEY_SMART_VOCAL_PITCH, normalized.smartVocalPitch)
                 .apply()
         }
 
         private const val KEY_STEP = "pitch_shift_step"
         private const val KEY_UNIT = "pitch_shift_unit"
+        private const val KEY_SMART_VOCAL_PITCH = "smart_vocal_pitch"
     }
 }

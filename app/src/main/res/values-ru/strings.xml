@@ -240,4 +240,6 @@
     <string name="pitch_unit">Единица</string>
     <string name="pitch_unit_tone">Тон</string>
     <string name="pitch_unit_semitone">Полутон</string>
+    <string name="smart_vocal_pitch">Умный питч вокала</string>
+    <string name="smart_vocal_pitch_hint">Частично корректирует тембр только AI-вокала при смене тональности. Звук музыки не меняется.</string>
 </resources>
