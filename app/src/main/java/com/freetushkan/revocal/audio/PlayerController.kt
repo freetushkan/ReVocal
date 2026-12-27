@@ -332,7 +332,7 @@ class PlayerController(
                 processors += VocalFormantPitchAudioProcessor(currentPitchHalves)
             }
             val pitchProcessor = SonicAudioProcessor().apply {
-                setSpeed(currentPlaybackSpeed)
+                setSpeed(1f)
                 setPitch(if (smartPitchActive && isVocalStem) 1f else pitchRatio)
             }
             processors += pitchProcessor
@@ -376,7 +376,8 @@ class PlayerController(
             "Audio",
             "AI composition open: rangeMs=$stemRangeStartMs..$stemRangeEndMs " +
                 "startMs=$start compositionPositionMs=$compositionStartMs " +
-                "musicVolume=$musicVolume vocalsVolume=$vocalsVolume pitchHalves=$currentPitchHalves",
+                "musicVolume=$musicVolume vocalsVolume=$vocalsVolume pitchHalves=$currentPitchHalves " +
+                "playbackSpeed=$currentPlaybackSpeed",
         )
         launchCompositionPlayer(composition, generation, compositionStartMs)
     }
@@ -427,7 +428,7 @@ class PlayerController(
                 )
                 .build()
             val pitchProcessor = SonicAudioProcessor().apply {
-                setSpeed(currentPlaybackSpeed)
+                setSpeed(1f)
                 setPitch(pitchRatio)
             }
             val gainProcessor = StemGainAudioProcessor(gain)
@@ -459,7 +460,7 @@ class PlayerController(
                 processors += VocalFormantPitchAudioProcessor(currentPitchHalves)
             }
             val pitchProcessor = SonicAudioProcessor().apply {
-                setSpeed(currentPlaybackSpeed)
+                setSpeed(1f)
                 setPitch(if (smartPitchActive && !isMusic) 1f else pitchRatio)
             }
             val gainProcessor = StemGainAudioProcessor(if (isMusic) musicVolume else vocalsVolume)
@@ -505,7 +506,8 @@ class PlayerController(
         AppLogger.i(
             "Audio",
             "AI composite open: durationMs=$sourceDurationMs intervals=${segments.size} " +
-                "startMs=$start musicGain=$musicVolume vocalsGain=$vocalsVolume pitchHalves=$currentPitchHalves",
+                "startMs=$start musicGain=$musicVolume vocalsGain=$vocalsVolume pitchHalves=$currentPitchHalves " +
+                "playbackSpeed=$currentPlaybackSpeed",
         )
         launchCompositionPlayer(composition, generation, start)
     }
@@ -522,8 +524,16 @@ class PlayerController(
         val audioOutputProvider = AudioTrackAudioOutputProvider.Builder(appContext)
             .setAudioTrackBufferSizeProvider(audioTrackBufferSizeProvider)
             .build()
+        // Time-stretch the already mixed music/vocal output once. Applying Sonic speed
+        // independently to each EditedMediaItem changes sequence-item output durations
+        // and can leave CompositionPlayer stalled at a segment boundary.
+        val compositionSpeedProcessor = SonicAudioProcessor().apply {
+            setSpeed(currentPlaybackSpeed)
+            setPitch(1f)
+        }
         val audioSink = DefaultAudioSink.Builder(appContext)
             .setAudioOutputProvider(audioOutputProvider)
+            .setAudioProcessors(arrayOf(compositionSpeedProcessor))
             .build()
         val audioMixerFactory = LowLatencyAudioMixerFactory(bufferSizeMs = MIXER_BUFFER_DURATION_MS)
         compositionHasReachedReady = false

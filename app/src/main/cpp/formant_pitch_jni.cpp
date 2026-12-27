@@ -9,7 +9,7 @@
 #include "signalsmith-stretch.h"
 
 namespace {
-constexpr float kFormantCompensation = 0.60f;
+constexpr float kFormantCompensation = 0.85f;
 constexpr long kRandomSeed = 0x5EED1234L;
 constexpr jint kEncodingPcm16Bit = 2;
 constexpr jint kEncodingPcmFloat = 4;
