@@ -530,6 +530,7 @@ fun PlayerScreen(
                     clipStartMs = loopStartMs,
                     clipEndMs = loopEndMs,
                     exportSettings = settings,
+                    smartVocalPitch = pitchSettings.smartVocalPitch,
                 )
             } else {
                 val encoded = AudioExporter.exportToFile(

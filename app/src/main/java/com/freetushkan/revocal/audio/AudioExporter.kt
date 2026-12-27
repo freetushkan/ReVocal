@@ -11,6 +11,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.audio.ChannelMixingAudioProcessor
+import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.ChannelMixingMatrix
 import androidx.media3.common.audio.DefaultGainProvider
 import androidx.media3.common.audio.GainProcessor
@@ -328,6 +329,7 @@ object AudioExporter {
         clipStartMs: Int,
         clipEndMs: Int,
         exportSettings: AudioExportSettings,
+        smartVocalPitch: Boolean = false,
     ): File {
         require(sourceDurationMs > 0) { "The source track duration must be positive." }
         val settings = exportSettings.normalized(hasOpusEncoder())
@@ -337,6 +339,7 @@ object AudioExporter {
         outputDirectory.mkdirs()
         val outputFile = File.createTempFile("ReVocal_AI_Composite_", "." + profile.extension, outputDirectory)
         val pitch = 2f.pow(pitchHalves.coerceIn(-24, 24) / 24f)
+        val smartPitchActive = smartVocalPitch && pitchHalves != 0
 
         fun createItem(
             uri: Uri,
@@ -344,6 +347,7 @@ object AudioExporter {
             sourceEndMs: Int,
             mediaDurationMs: Int,
             gain: Float,
+            isVocalStem: Boolean = false,
         ): EditedMediaItem {
             require(sourceEndMs > sourceStartMs)
             require(mediaDurationMs > 0 && sourceEndMs <= mediaDurationMs) {
@@ -364,15 +368,22 @@ object AudioExporter {
             val gainProcessor = GainProcessor(
                 DefaultGainProvider.Builder(gain.coerceIn(0f, 1f)).build(),
             )
+            val processors = mutableListOf<AudioProcessor>()
+            if (smartPitchActive && isVocalStem) {
+                processors += VocalFormantPitchAudioProcessor(pitchHalves)
+            }
             val channelMixingProcessor = createChannelMixingProcessor(settings.channelCount)
             val pitchProcessor = SonicAudioProcessor().apply {
                 setSpeed(1f)
-                setPitch(pitch)
+                setPitch(if (smartPitchActive && isVocalStem) 1f else pitch)
                 setOutputSampleRateHz(settings.sampleRateHz)
             }
+            processors += gainProcessor
+            processors += channelMixingProcessor
+            processors += pitchProcessor
             return EditedMediaItem.Builder(mediaItem)
                 .setRemoveVideo(true)
-                .setEffects(Effects(listOf(gainProcessor, channelMixingProcessor, pitchProcessor), emptyList()))
+                .setEffects(Effects(processors, emptyList()))
                 .setDurationUs(mediaDurationUs)
                 .build()
         }
@@ -403,6 +414,7 @@ object AudioExporter {
             vocalsItems += createItem(
                 vocalsUri, localStart, localEnd,
                 segment.sourceEndMs - segment.sourceStartMs, vocalsGain,
+                isVocalStem = true,
             )
             cursorMs = end
         }
