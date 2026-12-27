@@ -872,6 +872,15 @@ class PlayerController(
             refreshStemPlayersAtAvailableBoundary()
             if (recoverStalledComposition()) return
             val timelinePosition = currentStemTimelinePosition()
+            val safeBoundaryPosition = safeCompositionPosition(timelinePosition)
+            if (safeBoundaryPosition != timelinePosition) {
+                AppLogger.d(
+                    "Audio",
+                    "Skipping the final boundary window: $timelinePosition -> $safeBoundaryPosition",
+                )
+                seekPlayersTo(safeBoundaryPosition)
+                return
+            }
             val inAvailableRange = timelinePosition >= stemRangeStartMs &&
                 timelinePosition < stemRangeEndMs
             if (inAvailableRange && !stemsInsideAvailableRange) {
