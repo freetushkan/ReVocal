@@ -14,8 +14,13 @@ import androidx.media3.common.util.UnstableApi
 internal class CompositionPlaybackSpeedAudioProcessorChain(
     speed: Float,
 ) : AudioProcessorChain {
+    // CompositionPlayer does not forward its playback speed to the final AudioSink.
+    // Keep the speed selected by PlayerController instead of accepting the sink's
+    // initial PlaybackParameters.DEFAULT (1x) and silently replacing it.
+    private val compositionSpeed = speed.coerceAtLeast(MIN_PLAYBACK_SPEED)
+
     private val sonicProcessor = SonicAudioProcessor().apply {
-        setSpeed(speed.coerceAtLeast(MIN_PLAYBACK_SPEED))
+        setSpeed(compositionSpeed)
         setPitch(1f)
     }
 
@@ -23,9 +28,11 @@ internal class CompositionPlaybackSpeedAudioProcessorChain(
         arrayOf(sonicProcessor)
 
     override fun applyPlaybackParameters(playbackParameters: PlaybackParameters): PlaybackParameters {
-        sonicProcessor.setSpeed(playbackParameters.speed)
-        sonicProcessor.setPitch(playbackParameters.pitch)
-        return playbackParameters
+        // DefaultAudioSink calls this with 1x during initialisation. Report the fixed
+        // composition speed back so its media-position checkpoints and Sonic stay aligned.
+        sonicProcessor.setSpeed(compositionSpeed)
+        sonicProcessor.setPitch(1f)
+        return PlaybackParameters(compositionSpeed, 1f)
     }
 
     override fun applySkipSilenceEnabled(skipSilenceEnabled: Boolean): Boolean = false
