@@ -865,16 +865,10 @@ fun PlayerScreen(
             playWhenReady = resumePlayback,
             onError = { error ->
                 AppLogger.e("Player", "Could not open the composite AI timeline", error)
-                aiOutputSegments = emptyList()
-                aiOutputFile = null
-                aiVocalOutputFile = null
-                aiOpenedMusicPaths = emptyList()
-                aiOpenedVocalsPaths = emptyList()
+                controller.pause()
+                aiPreviewWantsPlayback = false
+                isPlaying = false
                 onShowNotice(context.getString(R.string.playback_stems_failed), true)
-                controller.setVocalReduction(0f)
-                controller.open(uri, startPositionMs, resumePlayback) {
-                    syncPlaybackTimeline()
-                }
             },
         ) {
             syncPlaybackTimeline()
@@ -1491,8 +1485,8 @@ fun PlayerScreen(
         )
     }
 
-    LaunchedEffect(uri, selectedMode, aiProcessing, activeQueueTask?.id, trackUiStateLoaded) {
-        if (!trackUiStateLoaded) return@LaunchedEffect
+    LaunchedEffect(uri, selectedMode, aiProcessing, activeQueueTask?.id, trackUiStateLoaded, durationMs) {
+        if (!trackUiStateLoaded || durationMs <= 0) return@LaunchedEffect
         if (selectedMode == PlaybackMode.AI && !aiProcessing && activeQueueTask == null) {
             val cachedVariants = withContext(Dispatchers.IO) {
                 AiVocalRemover.findCachedVariants(context, Uri.parse(uri))
@@ -2291,12 +2285,14 @@ fun PlayerScreen(
                                 value = formatPitch(pitchHalves, pitchSettings.unit),
                                 enabled = canControlPlayback,
                                 resetEnabled = pitchHalves != 0,
+                                isLandscape = isLandscape,
                                 modifier = Modifier.weight(1f),
                                 onDecrease = { changePitch(-1) },
                                 onIncrease = { changePitch(1) },
                                 onReset = { resetPitch() },
                             )
                             PlaybackTransportControls(
+                                isLandscape = isLandscape,
                                 modifier = Modifier.weight(1f),
                                 enabled = canControlPlayback,
                                 isPlaying = isPlaying,
@@ -2319,6 +2315,7 @@ fun PlayerScreen(
                                 ),
                                 enabled = canControlPlayback,
                                 resetEnabled = playbackSpeedPercent != 100,
+                                isLandscape = isLandscape,
                                 modifier = Modifier.weight(1f),
                                 onDecrease = { changePlaybackSpeed(-1) },
                                 onIncrease = { changePlaybackSpeed(1) },
@@ -3064,15 +3061,25 @@ private fun PlaybackAdjustmentControl(
     value: String,
     enabled: Boolean,
     resetEnabled: Boolean,
+    isLandscape: Boolean,
     modifier: Modifier = Modifier,
     onDecrease: () -> Unit,
     onIncrease: () -> Unit,
     onReset: () -> Unit,
 ) {
     val narrowScreen = LocalConfiguration.current.screenWidthDp < 350
-    val stepButtonWidth = if (narrowScreen) 22.dp else 28.dp
-    val valueWidth = if (narrowScreen) 36.dp else 42.dp
-    val controlHeight = if (narrowScreen) 28.dp else 30.dp
+    val stepWidth = when {
+        isLandscape -> 40.dp
+        narrowScreen -> 28.dp
+        else -> 34.dp
+    }
+    val stepHeight = if (isLandscape) 30.dp else 27.dp
+    val valueWidth = when {
+        isLandscape -> 82.dp
+        narrowScreen -> 52.dp
+        else -> 62.dp
+    }
+    val valueHeight = if (isLandscape) 62.dp else 56.dp
 
     Column(
         modifier = modifier,
@@ -3081,52 +3088,78 @@ private fun PlaybackAdjustmentControl(
     ) {
         Text(
             text = title,
-            style = MaterialTheme.typography.labelSmall,
+            style = if (isLandscape) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
         )
-        Spacer(Modifier.height(2.dp))
+        Spacer(Modifier.height(3.dp))
         Row(
-            horizontalArrangement = Arrangement.spacedBy(if (narrowScreen) 1.dp else 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Surface(
-                onClick = onDecrease,
-                enabled = enabled,
-                shape = RoundedCornerShape(8.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                modifier = Modifier.size(width = stepButtonWidth, height = controlHeight),
+            Column(
+                verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
-                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                    Text("−", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+                Surface(
+                    onClick = onIncrease,
+                    enabled = enabled,
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                    modifier = Modifier.size(width = stepWidth, height = stepHeight),
+                ) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                        Text(
+                            "+",
+                            style = if (isLandscape) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+                Surface(
+                    onClick = onDecrease,
+                    enabled = enabled,
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                    modifier = Modifier.size(width = stepWidth, height = stepHeight),
+                ) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                        Text(
+                            "−",
+                            style = if (isLandscape) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
                 }
             }
             Surface(
                 onClick = onReset,
                 enabled = enabled && resetEnabled,
-                shape = RoundedCornerShape(8.dp),
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                modifier = Modifier.size(width = valueWidth, height = controlHeight),
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = if (resetEnabled) 0.14f else 0.08f),
+                modifier = Modifier.size(width = valueWidth, height = valueHeight),
             ) {
-                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
                     Text(
                         text = value,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
+                        style = if (isLandscape) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary,
                         maxLines = 1,
                     )
-                }
-            }
-            Surface(
-                onClick = onIncrease,
-                enabled = enabled,
-                shape = RoundedCornerShape(8.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                modifier = Modifier.size(width = stepButtonWidth, height = controlHeight),
-            ) {
-                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                    Text("+", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+                    if (resetEnabled) {
+                        Text(
+                            text = LocalContext.current.getString(R.string.reset),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
         }
@@ -3135,6 +3168,7 @@ private fun PlaybackAdjustmentControl(
 
 @Composable
 private fun PlaybackTransportControls(
+    isLandscape: Boolean,
     modifier: Modifier = Modifier,
     enabled: Boolean,
     isPlaying: Boolean,
@@ -3143,9 +3177,21 @@ private fun PlaybackTransportControls(
     onSkipForward: () -> Unit,
 ) {
     val narrowScreen = LocalConfiguration.current.screenWidthDp < 350
-    val controlSize = if (narrowScreen) 24.dp else 28.dp
-    val iconSize = if (narrowScreen) 16.dp else 19.dp
-    val playSize = if (narrowScreen) 36.dp else 40.dp
+    val controlSize = when {
+        isLandscape -> 34.dp
+        narrowScreen -> 24.dp
+        else -> 28.dp
+    }
+    val iconSize = when {
+        isLandscape -> 22.dp
+        narrowScreen -> 16.dp
+        else -> 19.dp
+    }
+    val playSize = when {
+        isLandscape -> 48.dp
+        narrowScreen -> 36.dp
+        else -> 40.dp
+    }
     Row(
         modifier = modifier,
         horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally),
@@ -3184,7 +3230,7 @@ private fun PlaybackTransportControls(
                         if (isPlaying) R.string.pause else R.string.play,
                     ),
                     tint = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier.size(if (narrowScreen) 22.dp else 26.dp),
+                    modifier = Modifier.size(if (isLandscape) 30.dp else if (narrowScreen) 22.dp else 26.dp),
                 )
             }
         }

@@ -86,6 +86,10 @@ class PlayerController(
     private var stemClockStartedAtMs = 0L
     private var stemLoadedEndMs = 0L
     private var stemsInsideAvailableRange = false
+    private var compositionHasReachedReady = false
+    private var compositionLastProgressPositionMs = C.TIME_UNSET
+    private var compositionLastProgressAtMs = 0L
+    private var compositionRecoveryAttempts = 0
 
     val isPlaying: Boolean
         get() = if (stemTimelineEnabled) playbackRequested else player?.isPlaying == true
@@ -159,6 +163,7 @@ class PlayerController(
             }
         }
         playbackRequested = playWhenReady
+        resetCompositionRecoveryState()
         currentUri = timelineUri
         currentMusicUris = musicUris.toList()
         currentVocalsUris = vocalsUris.toList()
@@ -223,6 +228,7 @@ class PlayerController(
         }
 
         playbackRequested = playWhenReady
+        resetCompositionRecoveryState()
         currentUri = timelineUri
         currentMusicUris = emptyList()
         currentVocalsUris = emptyList()
@@ -289,7 +295,11 @@ class PlayerController(
         }
         val generation = ++playerGeneration
         releasePlayers()
-        val start = clampPlaybackPosition(startPositionMs.toLong())
+        val requestedStart = clampPlaybackPosition(startPositionMs.toLong())
+        val start = safeCompositionPosition(requestedStart)
+        if (start != requestedStart) {
+            AppLogger.d("Audio", "Moved AI preview start to item boundary: $requestedStart -> $start")
+        }
         val rangeDurationMs = (stemRangeEndMs - stemRangeStartMs).coerceAtLeast(1L)
         val durationUs = rangeDurationMs * 1_000L
         stemClockPositionMs = start
@@ -380,13 +390,17 @@ class PlayerController(
         releasePlayers()
         currentDurationMs = sourceDurationMs
         val durationMs = sourceDurationMs.toLong()
-        val start = startPositionMs.toLong().coerceIn(
+        val requestedStart = startPositionMs.toLong().coerceIn(
             0L,
             (durationMs - 1L).coerceAtLeast(0L),
         )
         stemRangeStartMs = 0L
         stemRangeEndMs = durationMs
         stemLoadedEndMs = durationMs
+        val start = safeCompositionPosition(requestedStart)
+        if (start != requestedStart) {
+            AppLogger.d("Audio", "Moved AI composite start to item boundary: $requestedStart -> $start")
+        }
         stemClockPositionMs = start
         stemClockStartedAtMs = if (playbackRequested) SystemClock.elapsedRealtime() else 0L
         stemsInsideAvailableRange = true
@@ -512,9 +526,14 @@ class PlayerController(
             .setAudioOutputProvider(audioOutputProvider)
             .build()
         val audioMixerFactory = LowLatencyAudioMixerFactory(bufferSizeMs = MIXER_BUFFER_DURATION_MS)
+        compositionHasReachedReady = false
+        compositionLastProgressPositionMs = C.TIME_UNSET
+        compositionLastProgressAtMs = 0L
+
         val compositionPlayerInstance = CompositionPlayer.Builder(appContext)
             .setAudioSink(audioSink)
             .setAudioMixerFactory(audioMixerFactory)
+            .setPerStreamMediaProgressionEnabled(true)
             .build()
         compositionPlayer = compositionPlayerInstance
         var prepared = false
@@ -535,6 +554,11 @@ class PlayerController(
                         "playWhenReady=${compositionPlayerInstance.playWhenReady} " +
                         "isPlaying=${compositionPlayerInstance.isPlaying} loading=${compositionPlayerInstance.isLoading}",
                 )
+                if (playbackState == Player.STATE_READY) {
+                    compositionHasReachedReady = true
+                    compositionLastProgressPositionMs = compositionPlayerInstance.currentPosition
+                    compositionLastProgressAtMs = SystemClock.elapsedRealtime()
+                }
                 if (playbackState == Player.STATE_READY && !prepared) {
                     prepared = true
                     if (stemsInsideAvailableRange) {
@@ -771,7 +795,7 @@ class PlayerController(
             val target = if (current < playbackLoopStartMs.toLong() || current >= end) {
                 playbackLoopStartMs.toLong()
             } else current
-            stemClockPositionMs = clampPlaybackPosition(target)
+            stemClockPositionMs = safeCompositionPosition(clampPlaybackPosition(target))
             playbackRequested = true
             synchronizeStems(stemClockPositionMs, forceSeek = true)
             stemClockStartedAtMs = SystemClock.elapsedRealtime()
@@ -846,6 +870,7 @@ class PlayerController(
         if (stemTimelineEnabled) {
             if (!playbackRequested) return
             refreshStemPlayersAtAvailableBoundary()
+            if (recoverStalledComposition()) return
             val timelinePosition = currentStemTimelinePosition()
             val inAvailableRange = timelinePosition >= stemRangeStartMs &&
                 timelinePosition < stemRangeEndMs
@@ -952,6 +977,7 @@ class PlayerController(
         onPreparedCallback = null
         onPlaybackErrorCallback = null
         currentDurationMs = 0
+        resetCompositionRecoveryState()
         stemClockPositionMs = 0L
         stemClockStartedAtMs = 0L
         stemLoadedEndMs = 0L
@@ -975,9 +1001,114 @@ class PlayerController(
         return positionMs.coerceIn(start, (end - 1L).coerceAtLeast(start))
     }
 
+    private fun resetCompositionRecoveryState() {
+        compositionHasReachedReady = false
+        compositionLastProgressPositionMs = C.TIME_UNSET
+        compositionLastProgressAtMs = 0L
+        compositionRecoveryAttempts = 0
+    }
+
+    private fun compositionItemBoundariesMs(): List<Long> {
+        val boundaries = mutableListOf<Long>()
+        if (compositeTimelineEnabled) {
+            var sourceCursorMs = 0L
+            var compositionCursorMs = 0L
+            currentCompositeSegments.sortedBy { it.rangeStartMs }.forEach { segment ->
+                val gapMs = (segment.rangeStartMs.toLong() - sourceCursorMs).coerceAtLeast(0L)
+                if (gapMs > 0L) {
+                    compositionCursorMs += gapMs
+                    boundaries += compositionCursorMs
+                }
+                compositionCursorMs += (segment.rangeEndMs - segment.rangeStartMs).toLong().coerceAtLeast(0L)
+                boundaries += compositionCursorMs
+                sourceCursorMs = segment.rangeEndMs.toLong()
+            }
+        } else if (currentMusicUris.size > 1) {
+            fun appendBoundaries(durationsUs: List<Long>) {
+                var cursorMs = stemRangeStartMs
+                durationsUs.forEachIndexed { index, durationUs ->
+                    cursorMs += (durationUs / 1_000L).coerceAtLeast(1L)
+                    if (index < durationsUs.lastIndex) boundaries += cursorMs
+                }
+            }
+            appendBoundaries(currentMusicSegmentDurationsUs)
+            appendBoundaries(currentVocalsSegmentDurationsUs)
+        }
+        return boundaries.distinct().sorted()
+    }
+
+    /**
+     * Avoid seeking into the final 120 ms before a sequence-item transition.
+     * Media3 1.11.1 can leave CompositionPlayer waiting for the next stream there.
+     */
+    private fun safeCompositionPosition(positionMs: Long): Long {
+        val loopEnd = playbackLoopEndMs.toLong().coerceAtMost(
+            currentDurationMs.takeIf { it > 0 }?.toLong() ?: Long.MAX_VALUE,
+        )
+        val nextBoundary = compositionItemBoundariesMs().firstOrNull { boundary ->
+            boundary > positionMs &&
+                boundary < loopEnd &&
+                boundary - positionMs <= COMPOSITION_ITEM_BOUNDARY_GUARD_MS
+        }
+        return nextBoundary ?: positionMs
+    }
+
+    private fun recoverStalledComposition(): Boolean {
+        val composition = compositionPlayer ?: return false
+        if (!playbackRequested || !composition.playWhenReady || !compositionHasReachedReady) return false
+        if (composition.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) return false
+
+        val state = composition.playbackState
+        if (state != Player.STATE_READY && state != Player.STATE_BUFFERING) return false
+
+        val now = SystemClock.elapsedRealtime()
+        val position = composition.currentPosition.coerceAtLeast(0L)
+        if (position != compositionLastProgressPositionMs) {
+            compositionLastProgressPositionMs = position
+            compositionLastProgressAtMs = now
+            return false
+        }
+        if (compositionLastProgressAtMs <= 0L ||
+            now - compositionLastProgressAtMs < COMPOSITION_STALL_TIMEOUT_MS ||
+            compositionRecoveryAttempts >= MAX_COMPOSITION_RECOVERY_ATTEMPTS
+        ) {
+            return false
+        }
+
+        val sourcePosition = stemRangeStartMs + position
+        if (sourcePosition >= stemRangeEndMs - COMPOSITION_END_GUARD_MS) return false
+
+        val requestedRecoveryPosition = clampPlaybackPosition(
+            sourcePosition + COMPOSITION_RECOVERY_SEEK_OFFSET_MS,
+        )
+        val recoveryPosition = safeCompositionPosition(requestedRecoveryPosition)
+        if (recoveryPosition <= sourcePosition) return false
+
+        compositionRecoveryAttempts++
+        AppLogger.w(
+            "Audio",
+            "AI composition stopped advancing near " + sourcePosition + "ms; rebuilding at " +
+                recoveryPosition + "ms (attempt " + compositionRecoveryAttempts + ").",
+        )
+        if (compositeTimelineEnabled) {
+            createCompositePlayer(currentCompositeSegments, currentDurationMs, recoveryPosition.toInt())
+        } else if (currentMusicUris.isNotEmpty() && currentVocalsUris.isNotEmpty()) {
+            createCompositionPlayer(
+                currentMusicUris,
+                currentVocalsUris,
+                currentMusicSegmentDurationsUs,
+                currentVocalsSegmentDurationsUs,
+                recoveryPosition.toInt(),
+            )
+        } else {
+            return false
+        }
+        return true
+    }
+
     private fun seekPlayersTo(positionMs: Long) {
         if (stemTimelineEnabled) {
-            stemClockPositionMs = clampPlaybackPosition(positionMs)
+            stemClockPositionMs = safeCompositionPosition(clampPlaybackPosition(positionMs))
             stemClockStartedAtMs = if (playbackRequested) SystemClock.elapsedRealtime() else 0L
             synchronizeStems(stemClockPositionMs, forceSeek = true)
         } else {
@@ -1024,7 +1155,12 @@ class PlayerController(
         const val MAX_PLAYBACK_SPEED = 1.25f
         const val DEFAULT_VOCAL_REDUCTION = 1f
         const val LOOP_TRIGGER_LEAD_MS = 35L
-        const val MIXER_BUFFER_DURATION_MS = 100
-        const val AUDIO_TRACK_BUFFER_DURATION_US = 150_000
+        const val MIXER_BUFFER_DURATION_MS = 200
+        const val AUDIO_TRACK_BUFFER_DURATION_US = 200_000
+        const val COMPOSITION_ITEM_BOUNDARY_GUARD_MS = 120L
+        const val COMPOSITION_STALL_TIMEOUT_MS = 1_500L
+        const val COMPOSITION_RECOVERY_SEEK_OFFSET_MS = 120L
+        const val COMPOSITION_END_GUARD_MS = 250L
+        const val MAX_COMPOSITION_RECOVERY_ATTEMPTS = 1
     }
 }
