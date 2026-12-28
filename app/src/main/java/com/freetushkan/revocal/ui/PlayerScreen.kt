@@ -126,6 +126,8 @@ import com.freetushkan.revocal.audio.AudioTagEditor
 import com.freetushkan.revocal.audio.PlayerController
 import com.freetushkan.revocal.data.AppLanguage
 import com.freetushkan.revocal.data.AudioTags
+import com.freetushkan.revocal.data.PitchShiftSettings
+import com.freetushkan.revocal.data.PitchShiftUnit
 import com.freetushkan.revocal.util.AppLogger
 import java.io.File
 import java.util.Locale
@@ -155,6 +157,7 @@ fun PlayerScreen(
     visible: Boolean = true,
     openAiTab: Boolean = false,
     exportSettings: AudioExportSettings,
+    pitchSettings: PitchShiftSettings,
     initialTrackTags: AudioTags,
     trackTagsEdited: Boolean,
     onRenameTrack: (String, AudioTags) -> Unit,
@@ -182,7 +185,13 @@ fun PlayerScreen(
     val activeQueueTask = aiQueueTasks.firstOrNull { it.uri == uri }
     var aiQueueTaskId by remember(uri) { mutableStateOf<String?>(null) }
     var trackUiStateLoaded by remember(uri) { mutableStateOf(false) }
-    val controller = remember { PlayerController(context) }
+    val controller = remember {
+        PlayerController(context, smartVocalPitch = pitchSettings.smartVocalPitch)
+    }
+
+    LaunchedEffect(pitchSettings.smartVocalPitch) {
+        controller.setSmartVocalPitch(pitchSettings.smartVocalPitch)
+    }
 
     LaunchedEffect(uri) {
         AppLogger.i("Player", "Opened audio track: $title")
@@ -193,7 +202,10 @@ fun PlayerScreen(
     var durationMs by remember { mutableIntStateOf(0) }
     var loopStartMs by remember { mutableIntStateOf(0) }
     var loopEndMs by remember { mutableIntStateOf(0) }
-    var pitchHalves by remember { mutableIntStateOf(0) }
+    var pitchHalves by remember(uri) { mutableIntStateOf(0) }
+    var lastCustomPitchHalves by remember(uri) { mutableIntStateOf(0) }
+    var playbackSpeedPercent by remember(uri) { mutableIntStateOf(100) }
+    var lastCustomPlaybackSpeedPercent by remember(uri) { mutableIntStateOf(100) }
     var isSeeking by remember { mutableStateOf(false) }
     var selectedMode by remember(uri) {
         mutableStateOf(if (openAiTab && aiAvailableOnDevice) PlaybackMode.AI else PlaybackMode.LIVE)
@@ -323,6 +335,59 @@ fun PlayerScreen(
             .putInt("range-end:$uri", endMs)
             .apply()
     }
+
+    fun rememberTrackPosition(position: Int = controller.positionMs) {
+        if (!trackUiStateLoaded || durationMs <= 0) return
+        val safePosition = position.coerceIn(0, (durationMs - 1).coerceAtLeast(0))
+        trackPlaybackPreferences.edit().putInt("position:$uri", safePosition).apply()
+    }
+
+    fun setPitchValue(value: Int) {
+        val nextPitch = value.coerceIn(-24, 24)
+        pitchHalves = nextPitch
+        val editor = trackPlaybackPreferences.edit().putInt("pitch:$uri", nextPitch)
+        if (nextPitch != 0) {
+            lastCustomPitchHalves = nextPitch
+            editor.putInt("pitch-last-custom:$uri", nextPitch)
+        }
+        editor.apply()
+        controller.setPitchHalves(nextPitch)
+    }
+
+    fun changePitch(direction: Int) {
+        val nextPitch = pitchHalves + direction * pitchSettings.stepInQuarterTones
+        setPitchValue(nextPitch)
+    }
+
+    fun togglePitch() {
+        setPitchValue(if (pitchHalves == 0) lastCustomPitchHalves else 0)
+    }
+
+    fun setPlaybackSpeedValue(value: Int) {
+        val nextSpeed = value.coerceIn(MIN_PLAYBACK_SPEED_PERCENT, MAX_PLAYBACK_SPEED_PERCENT)
+        playbackSpeedPercent = nextSpeed
+        val editor = trackPlaybackPreferences.edit().putInt("speed-percent:$uri", nextSpeed)
+        if (nextSpeed != 100) {
+            lastCustomPlaybackSpeedPercent = nextSpeed
+            editor.putInt("speed-percent-last-custom:$uri", nextSpeed)
+        }
+        editor.apply()
+        controller.setPlaybackSpeed(nextSpeed / 100f)
+    }
+
+    fun changePlaybackSpeed(direction: Int) {
+        val nextSpeed = playbackSpeedPercent + direction * PLAYBACK_SPEED_STEP_PERCENT
+        setPlaybackSpeedValue(nextSpeed)
+    }
+
+    fun togglePlaybackSpeed() {
+        setPlaybackSpeedValue(if (playbackSpeedPercent == 100) lastCustomPlaybackSpeedPercent else 100)
+    }
+
+    fun isProfileBeingProcessed(profileId: String): Boolean =
+        aiProcessing && activeQueueTask?.let { task ->
+            task.id == profileId || task.combineWithProfileId == profileId
+        } == true
 
     val normalizedExportSettings = exportSettings.normalized(AudioExporter.hasOpusEncoder())
     val suggestedOutputName = remember(title, normalizedExportSettings) {
@@ -491,6 +556,7 @@ fun PlayerScreen(
                     clipStartMs = loopStartMs,
                     clipEndMs = loopEndMs,
                     exportSettings = settings,
+                    smartVocalPitch = pitchSettings.smartVocalPitch,
                 )
             } else {
                 val encoded = AudioExporter.exportToFile(
@@ -668,19 +734,45 @@ fun PlayerScreen(
 
         loopStartMs = trackPlaybackPreferences.getInt("range-start:$uri", 0).coerceAtLeast(0)
         loopEndMs = trackPlaybackPreferences.getInt("range-end:$uri", 0).coerceAtLeast(0)
+        val savedPitch = trackPlaybackPreferences.getInt("pitch:$uri", 0).coerceIn(-24, 24)
+        pitchHalves = savedPitch
+        lastCustomPitchHalves = trackPlaybackPreferences
+            .getInt("pitch-last-custom:$uri", savedPitch)
+            .coerceIn(-24, 24)
+            .let { if (it != 0) it else savedPitch }
+        val savedSpeed = trackPlaybackPreferences.getInt("speed-percent:$uri", 100)
+            .coerceIn(MIN_PLAYBACK_SPEED_PERCENT, MAX_PLAYBACK_SPEED_PERCENT)
+        playbackSpeedPercent = savedSpeed
+        lastCustomPlaybackSpeedPercent = trackPlaybackPreferences
+            .getInt("speed-percent-last-custom:$uri", savedSpeed)
+            .coerceIn(MIN_PLAYBACK_SPEED_PERCENT, MAX_PLAYBACK_SPEED_PERCENT)
+            .let { if (it != 100) it else savedSpeed }
         restoreSavedAiProfileOnEntry = preferredMode == PlaybackMode.AI && aiAvailableOnDevice
         trackUiStateLoaded = true
+
+        val savedPosition = trackPlaybackPreferences.getInt("position:$uri", 0).coerceAtLeast(0)
+        val restoredPosition = if (loopEndMs > loopStartMs) {
+            savedPosition.coerceIn(loopStartMs, (loopEndMs - 1).coerceAtLeast(loopStartMs))
+        } else {
+            savedPosition
+        }
 
         durationMs = 0
         positionMs = 0
         controller.resetPlaybackLoopRange()
-        controller.open(uri, playWhenReady = false) {
+        // Release the previous track's AI composition before restoring this track's
+        // parameters. Otherwise the setters can rebuild the old composition during
+        // track navigation, using stale segment URIs and durations.
+        controller.open(uri, startPositionMs = restoredPosition, playWhenReady = false) {
             syncPlaybackTimeline()
         }
+        controller.setPitchHalves(pitchHalves)
+        controller.setPlaybackSpeed(playbackSpeedPercent / 100f)
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(uri) {
         var lastUiRefreshMs = 0L
+        var lastPositionSaveMs = 0L
         while (true) {
             controller.enforcePlaybackLoop()
             val now = SystemClock.elapsedRealtime()
@@ -694,6 +786,10 @@ fun PlayerScreen(
                 }
                 isPlaying = controller.isPlaying
                 lastUiRefreshMs = now
+            }
+            if (now - lastPositionSaveMs >= 1_000L) {
+                rememberTrackPosition()
+                lastPositionSaveMs = now
             }
             delay(PLAYBACK_LOOP_CHECK_INTERVAL_MS)
         }
@@ -753,8 +849,9 @@ fun PlayerScreen(
         aiEtaSeconds = -1L
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(uri) {
         onDispose {
+            rememberTrackPosition()
             // AI processing is owned by the application queue and survives this screen.
             controller.release()
         }
@@ -820,16 +917,10 @@ fun PlayerScreen(
             playWhenReady = resumePlayback,
             onError = { error ->
                 AppLogger.e("Player", "Could not open the composite AI timeline", error)
-                aiOutputSegments = emptyList()
-                aiOutputFile = null
-                aiVocalOutputFile = null
-                aiOpenedMusicPaths = emptyList()
-                aiOpenedVocalsPaths = emptyList()
+                controller.pause()
+                aiPreviewWantsPlayback = false
+                isPlaying = false
                 onShowNotice(context.getString(R.string.playback_stems_failed), true)
-                controller.setVocalReduction(0f)
-                controller.open(uri, startPositionMs, resumePlayback) {
-                    syncPlaybackTimeline()
-                }
             },
         ) {
             syncPlaybackTimeline()
@@ -1162,10 +1253,42 @@ fun PlayerScreen(
         } else {
             null
         }
-        val draftTarget = draftProfileId?.takeIf { id ->
+        var requestedDraftProfileId = draftProfileId
+        var requestedDraftProfileName = draftProfileName
+        if (!addToCurrent && requestedDraftProfileId == null &&
+            aiResultsLoaded && aiCachedVariants.isEmpty()
+        ) {
+            val runNumberKey = "next-run:$uri"
+            val runNumber = aiProfilePreferences.getInt(runNumberKey, 1).coerceAtLeast(1)
+            aiProfilePreferences.edit().putInt(runNumberKey, runNumber + 1).apply()
+            val dateTime = java.text.SimpleDateFormat(
+                "yyyy-MM-dd HH:mm",
+                language.locale(),
+            ).format(java.util.Date())
+            val generatedName = context.getString(R.string.ai_run_name, runNumber, dateTime)
+            val draft = createAiDraftVariant(
+                context = context,
+                id = java.util.UUID.randomUUID().toString(),
+                name = generatedName,
+                settings = requestedSettings,
+                startMs = clipStart,
+                endMs = clipEnd,
+            )
+            aiCachedVariants = listOf(draft) + aiCachedVariants
+            aiResultsExpanded = true
+            aiOutputProfileId = draft.id
+            aiOutputSettingsKey = AiVocalRemover.settingsKey(requestedSettings)
+            aiOutputSettings = requestedSettings
+            aiOutputStartMs = clipStart
+            aiOutputEndMs = clipEnd
+            aiOutputSegments = emptyList()
+            requestedDraftProfileId = draft.id
+            requestedDraftProfileName = generatedName
+        }
+        val draftTarget = requestedDraftProfileId?.takeIf { id ->
             !addToCurrent && aiCachedVariants.any { it.id == id && it.isDraft }
         }
-        if (draftProfileId != null && draftTarget == null) return
+        if (requestedDraftProfileId != null && draftTarget == null) return
         if (addToCurrent && !hasUnprocessedAudio(clipStart, clipEnd, aiOutputSegments)) {
             return
         }
@@ -1179,7 +1302,7 @@ fun PlayerScreen(
         ) {
             aiAppendRequested = addToCurrent
             aiPendingDraftProfileId = draftTarget
-            aiPendingDraftProfileName = draftProfileName
+            aiPendingDraftProfileName = requestedDraftProfileName
             showAiDownloadConfirmation = true
             return
         }
@@ -1192,7 +1315,7 @@ fun PlayerScreen(
 
         val startPosition = controller.positionMs
         val resumePlayback = controller.playWhenReady || aiPreviewWantsPlayback
-        val profileName = draftProfileName?.takeIf { it.isNotBlank() } ?: run {
+        val profileName = requestedDraftProfileName?.takeIf { it.isNotBlank() } ?: run {
             val runNumberKey = "next-run:$uri"
             val runNumber = aiProfilePreferences.getInt(runNumberKey, aiCachedVariants.size + 1)
                 .coerceAtLeast(1)
@@ -1317,7 +1440,6 @@ fun PlayerScreen(
     fun selectCachedAiVariant(
         variant: AiSeparationVariant,
         preferredStartPositionMs: Int? = null,
-        preservePlaybackRange: Boolean = false,
         rememberMode: Boolean = true,
     ) {
         if (exportInProgress) return
@@ -1341,13 +1463,6 @@ fun PlayerScreen(
         aiOutputStartMs = if (variant.isDraft) loopStartMs else variant.startMs
         aiOutputEndMs = if (variant.isDraft) loopEndMs else variant.endMs
         aiOutputSegments = variant.processedSegments
-        if (!preservePlaybackRange && durationMs > 0 && !variant.isDraft) {
-            val minimumSpan = minOf(MIN_PLAYBACK_LOOP_MS, durationMs)
-            loopStartMs = variant.startMs.coerceIn(0, (durationMs - minimumSpan).coerceAtLeast(0))
-            loopEndMs = variant.endMs.coerceIn(loopStartMs + minimumSpan, durationMs)
-            controller.setPlaybackLoopRange(loopStartMs, loopEndMs)
-            rememberTrackRange(loopStartMs, loopEndMs)
-        }
         if (!variant.isDraft) rememberAiProfileSelection(variant.id)
         selectedMode = PlaybackMode.AI
         val selectedPosition = positionBeforeSelection.coerceIn(
@@ -1374,21 +1489,13 @@ fun PlayerScreen(
             language.locale(),
         ).format(java.util.Date())
         val profileName = context.getString(R.string.ai_run_name, runNumber, dateTime)
-        val draftId = java.util.UUID.randomUUID().toString()
-        val draftFiles = File(context.cacheDir, "ai-drafts")
-        val draft = AiSeparationVariant(
-            settings = settings,
-            files = com.freetushkan.revocal.audio.AiSeparationFiles(
-                File(draftFiles, "$draftId-music.m4a"),
-                File(draftFiles, "$draftId-vocals.m4a"),
-            ),
-            id = draftId,
+        val draft = createAiDraftVariant(
+            context = context,
+            id = java.util.UUID.randomUUID().toString(),
             name = profileName,
+            settings = settings,
             startMs = loopStartMs,
             endMs = loopEndMs,
-            createdAt = System.currentTimeMillis(),
-            processedSegments = emptyList(),
-            isDraft = true,
         )
         aiCachedVariants = listOf(draft) + aiCachedVariants
         aiResultsExpanded = true
@@ -1430,8 +1537,8 @@ fun PlayerScreen(
         )
     }
 
-    LaunchedEffect(uri, selectedMode, aiProcessing, activeQueueTask?.id, trackUiStateLoaded) {
-        if (!trackUiStateLoaded) return@LaunchedEffect
+    LaunchedEffect(uri, selectedMode, aiProcessing, activeQueueTask?.id, trackUiStateLoaded, durationMs) {
+        if (!trackUiStateLoaded || durationMs <= 0) return@LaunchedEffect
         if (selectedMode == PlaybackMode.AI && !aiProcessing && activeQueueTask == null) {
             val cachedVariants = withContext(Dispatchers.IO) {
                 AiVocalRemover.findCachedVariants(context, Uri.parse(uri))
@@ -1442,14 +1549,19 @@ fun PlayerScreen(
             if (restoreSavedAiProfileOnEntry && !aiProcessing) {
                 restoreSavedAiProfileOnEntry = false
                 val rememberedId = aiProfilePreferences.getString("last-profile:$uri", null)
-                val restoredVariant = cachedVariants.firstOrNull {
-                    it.id == rememberedId
-                } ?: cachedVariants.maxByOrNull { it.createdAt }
+                val rememberedVariant = cachedVariants.firstOrNull { it.id == rememberedId }
+                val newestVariant = cachedVariants.maxByOrNull { it.createdAt }
+                val restoredVariant = when {
+                    rememberedVariant == null -> newestVariant
+                    newestVariant == null -> rememberedVariant
+                    newestVariant.id != rememberedVariant.id &&
+                        newestVariant.createdAt >= rememberedVariant.createdAt -> newestVariant
+                    else -> rememberedVariant
+                }
 
                 if (restoredVariant != null) {
                     selectCachedAiVariant(
                         restoredVariant,
-                        preservePlaybackRange = true,
                         rememberMode = false,
                     )
                 } else {
@@ -1582,10 +1694,12 @@ fun PlayerScreen(
                         val selectedVariant = aiCachedVariants.firstOrNull {
                             it.id == aiOutputProfileId
                         }
-                        val deleted = selectedVariant?.let { variant ->
-                            variant.isDraft ||
-                                AiVocalRemover.deleteCachedVariant(context, Uri.parse(uri), variant)
-                        } == true
+                        val deleted = selectedVariant
+                            ?.takeUnless { variant -> isProfileBeingProcessed(variant.id) }
+                            ?.let { variant ->
+                                variant.isDraft ||
+                                    AiVocalRemover.deleteCachedVariant(context, Uri.parse(uri), variant)
+                            } == true
                         if (selectedVariant != null && deleted) {
                             aiCachedVariants = aiCachedVariants.filterNot { it.id == selectedVariant.id }
                             aiOutputFile = null
@@ -2047,30 +2161,6 @@ fun PlayerScreen(
                 }
             }
 
-            if (!isLandscape) {
-                item(key = "pitch-control") {
-                    PitchShiftPanel(
-                        pitchHalves = pitchHalves,
-                        compact = false,
-                        enabled = canControlPlayback,
-                        modifier = Modifier.fillMaxWidth(),
-                        onDecrease = {
-                            pitchHalves = (pitchHalves - 1).coerceAtLeast(-24)
-                            controller.setPitchHalves(pitchHalves)
-                        },
-                        onIncrease = {
-                            pitchHalves = (pitchHalves + 1).coerceAtMost(24)
-                            controller.setPitchHalves(pitchHalves)
-                        },
-                        onReset = {
-                            pitchHalves = 0
-                            controller.setPitchHalves(0)
-                        },
-                    )
-                    Spacer(Modifier.height(6.dp))
-                }
-            }
-
             item(key = "player-controls") {
                 Surface(
                     color = MaterialTheme.colorScheme.background,
@@ -2236,60 +2326,33 @@ fun PlayerScreen(
                             )
                         }
 
-                        if (isLandscape) {
-                            Spacer(Modifier.height(10.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                PitchShiftPanel(
-                                    pitchHalves = pitchHalves,
-                                    compact = true,
-                                    enabled = canControlPlayback,
-                                    modifier = Modifier.weight(1f).height(132.dp),
-                                    onDecrease = {
-                                        pitchHalves = (pitchHalves - 1).coerceAtLeast(-24)
-                                        controller.setPitchHalves(pitchHalves)
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            PlaybackAdjustmentControl(
+                                title = context.getString(R.string.pitch_shift),
+                                value = formatPitch(pitchHalves, pitchSettings.unit),
+                                enabled = canControlPlayback,
+                                resetEnabled = pitchHalves != 0 || lastCustomPitchHalves != 0,
+                                resetLabel = context.getString(
+                                    if (pitchHalves == 0 && lastCustomPitchHalves != 0) {
+                                        R.string.restore_previous_value
+                                    } else {
+                                        R.string.reset
                                     },
-                                    onIncrease = {
-                                        pitchHalves = (pitchHalves + 1).coerceAtMost(24)
-                                        controller.setPitchHalves(pitchHalves)
-                                    },
-                                    onReset = {
-                                        pitchHalves = 0
-                                        controller.setPitchHalves(0)
-                                    },
-                                )
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surface,
-                                    shape = RoundedCornerShape(24.dp),
-                                    modifier = Modifier.weight(1f).height(132.dp),
-                                ) {
-                                    Box(
-                                        modifier = Modifier.fillMaxSize().padding(6.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        PlaybackTransportControls(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            enabled = canControlPlayback,
-                                            isPlaying = isPlaying,
-                                            onSkipBack = { controller.skip(-5_000) },
-                                            onTogglePlayback = {
-                                                controller.togglePlayPause()
-                                                isPlaying = controller.playWhenReady
-                                                if (selectedMode == PlaybackMode.AI) {
-                                                    aiPreviewWantsPlayback = controller.playWhenReady
-                                                }
-                                            },
-                                            onSkipForward = { controller.skip(5_000) },
-                                        )
-                                    }
-                                }
-                            }
-                        } else {
-                            Spacer(Modifier.height(10.dp))
+                                ),
+                                isLandscape = isLandscape,
+                                modifier = Modifier.weight(1f),
+                                onDecrease = { changePitch(-1) },
+                                onIncrease = { changePitch(1) },
+                                onToggleReset = { togglePitch() },
+                            )
                             PlaybackTransportControls(
+                                isLandscape = isLandscape,
+                                modifier = Modifier.weight(1f),
                                 enabled = canControlPlayback,
                                 isPlaying = isPlaying,
                                 onSkipBack = { controller.skip(-5_000) },
@@ -2301,6 +2364,31 @@ fun PlayerScreen(
                                     }
                                 },
                                 onSkipForward = { controller.skip(5_000) },
+                            )
+                            PlaybackAdjustmentControl(
+                                title = context.getString(R.string.playback_speed),
+                                value = String.format(
+                                    language.locale(),
+                                    "%.2f×",
+                                    playbackSpeedPercent / 100f,
+                                ),
+                                enabled = canControlPlayback,
+                                resetEnabled = playbackSpeedPercent != 100 ||
+                                    lastCustomPlaybackSpeedPercent != 100,
+                                resetLabel = context.getString(
+                                    if (playbackSpeedPercent == 100 &&
+                                        lastCustomPlaybackSpeedPercent != 100
+                                    ) {
+                                        R.string.restore_previous_value
+                                    } else {
+                                        R.string.reset
+                                    },
+                                ),
+                                isLandscape = isLandscape,
+                                modifier = Modifier.weight(1f),
+                                onDecrease = { changePlaybackSpeed(-1) },
+                                onIncrease = { changePlaybackSpeed(1) },
+                                onToggleReset = { togglePlaybackSpeed() },
                             )
                         }
                         Spacer(Modifier.height(if (isLandscape) 4.dp else 8.dp))
@@ -2695,6 +2783,7 @@ fun PlayerScreen(
                                 if (aiResultsExpanded) {
                                     aiCachedVariants.forEach { variant ->
                                         val isSelected = variant.id == aiOutputProfileId
+                                        val isProcessingVariant = isProfileBeingProcessed(variant.id)
                                         Surface(
                                             onClick = { selectCachedAiVariant(variant) },
                                             shape = RoundedCornerShape(14.dp),
@@ -2722,6 +2811,12 @@ fun PlayerScreen(
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis,
                                                     )
+                                                    if (isProcessingVariant) {
+                                                        CircularProgressIndicator(
+                                                            modifier = Modifier.size(18.dp),
+                                                            strokeWidth = 2.dp,
+                                                        )
+                                                    }
                                                     if (isSelected) {
                                                         IconButton(
                                                             onClick = {
@@ -2736,15 +2831,17 @@ fun PlayerScreen(
                                                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                                             )
                                                         }
-                                                        IconButton(
-                                                            onClick = { showDeleteAiConfirmation = true },
-                                                            modifier = Modifier.size(36.dp),
-                                                        ) {
-                                                            Icon(
-                                                                Icons.Default.Delete,
-                                                                contentDescription = context.getString(R.string.delete_selected_profile),
-                                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                            )
+                                                        if (!isProcessingVariant) {
+                                                            IconButton(
+                                                                onClick = { showDeleteAiConfirmation = true },
+                                                                modifier = Modifier.size(36.dp),
+                                                            ) {
+                                                                Icon(
+                                                                    Icons.Default.Delete,
+                                                                    contentDescription = context.getString(R.string.delete_selected_profile),
+                                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                )
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -2995,137 +3092,153 @@ fun PlayerScreen(
     }
 }
 
-@Composable
-private fun PitchShiftPanel(
-    pitchHalves: Int,
-    compact: Boolean,
-    enabled: Boolean,
-    modifier: Modifier = Modifier,
-    onDecrease: () -> Unit,
-    onIncrease: () -> Unit,
-    onReset: () -> Unit,
-) {
-    val context = LocalContext.current
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(24.dp),
-        modifier = modifier,
-    ) {
-        if (compact) {
-            // In landscape, keep the heading at the top and center the controls vertically.
-            Box(
-                modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp),
-            ) {
-                Text(
-                    text = context.getString(R.string.pitch_shift),
-                    modifier = Modifier.align(Alignment.TopCenter),
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                PitchAdjustControls(
-                    pitchHalves = pitchHalves,
-                    compact = true,
-                    enabled = enabled,
-                    modifier = Modifier.align(Alignment.Center),
-                    onDecrease = onDecrease,
-                    onIncrease = onIncrease,
-                    onReset = onReset,
-                )
-            }
-        } else {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text(
-                    text = context.getString(R.string.pitch_shift),
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Spacer(Modifier.height(10.dp))
-                PitchAdjustControls(
-                    pitchHalves = pitchHalves,
-                    compact = false,
-                    enabled = enabled,
-                    onDecrease = onDecrease,
-                    onIncrease = onIncrease,
-                    onReset = onReset,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun PitchAdjustControls(
-    pitchHalves: Int,
-    compact: Boolean,
-    enabled: Boolean,
-    modifier: Modifier = Modifier,
-    onDecrease: () -> Unit,
-    onIncrease: () -> Unit,
-    onReset: () -> Unit,
-) {
-    val context = LocalContext.current
-    Row(
-        modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        PitchButton(
-            label = "−",
-            enabled = enabled,
-            buttonSize = if (compact) 52.dp else 60.dp,
-            onClick = onDecrease,
-        )
-        Surface(
-            onClick = onReset,
-            enabled = enabled && pitchHalves != 0,
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0f),
-            modifier = Modifier
-                .width(if (compact) 88.dp else 112.dp)
-                .height(if (compact) 52.dp else 60.dp),
-        ) {
-            Column(
-                modifier = Modifier.fillMaxSize(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                Text(
-                    text = formatPitch(pitchHalves),
-                    style = if (compact) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.headlineLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
-                )
-                if (pitchHalves != 0) {
-                    Text(
-                        text = context.getString(R.string.reset),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                    )
-                }
-            }
-        }
-        PitchButton(
-            label = "+",
-            enabled = enabled,
-            buttonSize = if (compact) 52.dp else 60.dp,
-            onClick = onIncrease,
-        )
-    }
-}
-
 private enum class PlaybackMode {
     ORIGINAL,
     LIVE,
     AI,
 }
 
+@UnstableApi
+private fun createAiDraftVariant(
+    context: Context,
+    id: String,
+    name: String,
+    settings: AiSeparationSettings,
+    startMs: Int,
+    endMs: Int,
+): AiSeparationVariant {
+    val draftFiles = File(context.cacheDir, "ai-drafts")
+    return AiSeparationVariant(
+        settings = settings,
+        files = com.freetushkan.revocal.audio.AiSeparationFiles(
+            File(draftFiles, "$id-music.m4a"),
+            File(draftFiles, "$id-vocals.m4a"),
+        ),
+        id = id,
+        name = name,
+        startMs = startMs,
+        endMs = endMs,
+        createdAt = System.currentTimeMillis(),
+        processedSegments = emptyList(),
+        isDraft = true,
+    )
+}
+
+@Composable
+private fun PlaybackAdjustmentControl(
+    title: String,
+    value: String,
+    enabled: Boolean,
+    resetEnabled: Boolean,
+    resetLabel: String,
+    isLandscape: Boolean,
+    modifier: Modifier = Modifier,
+    onDecrease: () -> Unit,
+    onIncrease: () -> Unit,
+    onToggleReset: () -> Unit,
+) {
+    val narrowScreen = LocalConfiguration.current.screenWidthDp < 350
+    val stepWidth = when {
+        isLandscape -> 40.dp
+        narrowScreen -> 28.dp
+        else -> 34.dp
+    }
+    val stepHeight = if (isLandscape) 30.dp else 27.dp
+    val valueWidth = when {
+        isLandscape -> 82.dp
+        narrowScreen -> 52.dp
+        else -> 62.dp
+    }
+    val valueHeight = if (isLandscape) 62.dp else 56.dp
+
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(
+            text = title,
+            style = if (isLandscape) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
+        Spacer(Modifier.height(3.dp))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Surface(
+                    onClick = onIncrease,
+                    enabled = enabled,
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                    modifier = Modifier.size(width = stepWidth, height = stepHeight),
+                ) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                        Text(
+                            "+",
+                            style = if (isLandscape) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+                Surface(
+                    onClick = onDecrease,
+                    enabled = enabled,
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                    modifier = Modifier.size(width = stepWidth, height = stepHeight),
+                ) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                        Text(
+                            "−",
+                            style = if (isLandscape) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+            }
+            Surface(
+                onClick = onToggleReset,
+                enabled = enabled && resetEnabled,
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = if (resetEnabled) 0.14f else 0.08f),
+                modifier = Modifier.size(width = valueWidth, height = valueHeight),
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Text(
+                        text = value,
+                        style = if (isLandscape) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                    )
+                    if (resetEnabled) {
+                        Text(
+                            text = resetLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun PlaybackTransportControls(
+    isLandscape: Boolean,
     modifier: Modifier = Modifier,
     enabled: Boolean,
     isPlaying: Boolean,
@@ -3133,12 +3246,25 @@ private fun PlaybackTransportControls(
     onTogglePlayback: () -> Unit,
     onSkipForward: () -> Unit,
 ) {
-    val controlSize = 56.dp
-    val iconSize = 30.dp
-    val playSize = 64.dp
+    val narrowScreen = LocalConfiguration.current.screenWidthDp < 350
+    val controlSize = when {
+        isLandscape -> 34.dp
+        narrowScreen -> 24.dp
+        else -> 28.dp
+    }
+    val iconSize = when {
+        isLandscape -> 22.dp
+        narrowScreen -> 16.dp
+        else -> 19.dp
+    }
+    val playSize = when {
+        isLandscape -> 48.dp
+        narrowScreen -> 36.dp
+        else -> 40.dp
+    }
     Row(
         modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
+        horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Surface(
@@ -3174,7 +3300,7 @@ private fun PlaybackTransportControls(
                         if (isPlaying) R.string.pause else R.string.play,
                     ),
                     tint = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier.size(34.dp),
+                    modifier = Modifier.size(if (isLandscape) 30.dp else if (narrowScreen) 22.dp else 26.dp),
                 )
             }
         }
@@ -3236,46 +3362,19 @@ private fun AiStemVolumeControl(
     }
 }
 
-@Composable
-private fun PitchButton(
-    label: String,
-    enabled: Boolean = true,
-    buttonSize: androidx.compose.ui.unit.Dp = 64.dp,
-    onClick: () -> Unit,
-) {
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-        modifier = Modifier.size(buttonSize),
-    ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.displaySmall,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary,
-            )
-        }
-    }
-}
-
-private fun formatPitch(halves: Int): String {
-    if (halves == 0) return "0"
-    val sign = if (halves > 0) "+" else "−"
-    val quarterTones = abs(halves)
-    val wholeTones = quarterTones / 4
-    val fraction = when (quarterTones % 4) {
-        1 -> "¼"
-        2 -> "½"
+private fun formatPitch(quarterTones: Int, unit: PitchShiftUnit): String {
+    if (quarterTones == 0) return "0"
+    val sign = if (quarterTones > 0) "+" else "−"
+    val divisor = if (unit == PitchShiftUnit.SEMITONE) 2 else 4
+    val absoluteValue = abs(quarterTones)
+    val wholeUnits = absoluteValue / divisor
+    val fraction = when (absoluteValue % divisor) {
+        1 -> if (unit == PitchShiftUnit.SEMITONE) "½" else "¼"
+        2 -> if (unit == PitchShiftUnit.SEMITONE) "" else "½"
         3 -> "¾"
         else -> ""
     }
-    return "$sign$wholeTones$fraction"
+    return "$sign$wholeUnits$fraction"
 }
 
 private fun formatTime(ms: Int): String {
@@ -3286,6 +3385,9 @@ private fun formatTime(ms: Int): String {
 private fun formatMegabytes(bytes: Long, locale: Locale): String =
     String.format(locale, "%.1f", bytes.coerceAtLeast(0L) / (1024f * 1024f))
 
+private const val MIN_PLAYBACK_SPEED_PERCENT = 75
+private const val MAX_PLAYBACK_SPEED_PERCENT = 125
+private const val PLAYBACK_SPEED_STEP_PERCENT = 5
 private const val MIN_PLAYBACK_LOOP_MS = 500
 private const val PLAYBACK_LOOP_CHECK_INTERVAL_MS = 25L
 private const val SHARE_FILE_MAX_AGE_MS = 7L * 24L * 60L * 60L * 1_000L

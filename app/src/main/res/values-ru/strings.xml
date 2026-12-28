@@ -26,6 +26,7 @@
     <string name="pitch_shift">Тональность</string>
     <string name="more_actions">Дополнительные действия</string>
     <string name="reset">Сбросить</string>
+    <string name="restore_previous_value">Вернуть</string>
     <string name="playback_range_from">От %1$s</string>
     <string name="playback_range_to">До %1$s</string>
     <string name="back_5_seconds">Назад на 5 секунд</string>
@@ -231,4 +232,15 @@
     <string name="tag_year">Год</string>
     <string name="tag_genre">Жанр</string>
     <string name="file_name_from_tags">Имя файла по исполнителю и композиции</string>
+    <string name="pitch_settings">Настройка тональности</string>
+    <string name="playback_speed">Скорость</string>
+    <string name="pitch_step">Шаг</string>
+    <string name="pitch_step_whole">Целый</string>
+    <string name="pitch_step_half">Половина</string>
+    <string name="pitch_step_quarter">Четверть</string>
+    <string name="pitch_unit">Единица</string>
+    <string name="pitch_unit_tone">Тон</string>
+    <string name="pitch_unit_semitone">Полутон</string>
+    <string name="smart_vocal_pitch">Умный питч вокала</string>
+    <string name="smart_vocal_pitch_hint">Частично корректирует тембр только AI-вокала при смене тональности. Звук музыки не меняется.</string>
 </resources>

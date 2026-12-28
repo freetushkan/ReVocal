@@ -62,6 +62,9 @@ import com.freetushkan.revocal.R
 import com.freetushkan.revocal.data.AccentPalette
 import com.freetushkan.revocal.data.AppLanguage
 import com.freetushkan.revocal.data.AppThemeMode
+import com.freetushkan.revocal.data.PitchShiftSettings
+import com.freetushkan.revocal.data.PitchShiftStep
+import com.freetushkan.revocal.data.PitchShiftUnit
 import com.freetushkan.revocal.audio.AudioExportFormat
 import com.freetushkan.revocal.audio.AudioExportSettings
 import com.freetushkan.revocal.updates.DownloadProgress
@@ -78,6 +81,8 @@ fun SettingsScreen(
     onAccentChange: (AccentPalette) -> Unit,
     themeMode: AppThemeMode,
     onThemeModeChange: (AppThemeMode) -> Unit,
+    pitchSettings: PitchShiftSettings,
+    onPitchSettingsChange: (PitchShiftSettings) -> Unit,
     exportSettings: AudioExportSettings,
     supportsOpusExport: Boolean,
     onExportSettingsChange: (AudioExportSettings) -> Unit,
@@ -240,6 +245,87 @@ fun SettingsScreen(
                         selected = themeMode == AppThemeMode.DARK,
                         onClick = { onThemeModeChange(AppThemeMode.DARK) },
                         label = { Text(context.getString(R.string.theme_dark)) },
+                    )
+                }
+            }
+
+            SettingsSection(title = context.getString(R.string.pitch_settings)) {
+                val current = pitchSettings.normalized()
+                Text(
+                    context.getString(R.string.pitch_step),
+                    style = MaterialTheme.typography.labelLarge,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val availableSteps = if (current.unit == PitchShiftUnit.TONE) {
+                        listOf(PitchShiftStep.WHOLE, PitchShiftStep.HALF, PitchShiftStep.QUARTER)
+                    } else {
+                        listOf(PitchShiftStep.WHOLE, PitchShiftStep.HALF)
+                    }
+                    availableSteps.forEach { step ->
+                        FilterChip(
+                            selected = current.step == step,
+                            onClick = { onPitchSettingsChange(current.copy(step = step)) },
+                            label = {
+                                Text(
+                                    context.getString(
+                                        when (step) {
+                                            PitchShiftStep.WHOLE -> R.string.pitch_step_whole
+                                            PitchShiftStep.HALF -> R.string.pitch_step_half
+                                            PitchShiftStep.QUARTER -> R.string.pitch_step_quarter
+                                        },
+                                    ),
+                                )
+                            },
+                        )
+                    }
+                }
+                Text(
+                    context.getString(R.string.pitch_unit),
+                    style = MaterialTheme.typography.labelLarge,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = current.unit == PitchShiftUnit.TONE,
+                        onClick = { onPitchSettingsChange(current.copy(unit = PitchShiftUnit.TONE)) },
+                        label = { Text(context.getString(R.string.pitch_unit_tone)) },
+                    )
+                    FilterChip(
+                        selected = current.unit == PitchShiftUnit.SEMITONE,
+                        onClick = {
+                            onPitchSettingsChange(current.copy(unit = PitchShiftUnit.SEMITONE).normalized())
+                        },
+                        label = { Text(context.getString(R.string.pitch_unit_semitone)) },
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            context.getString(R.string.smart_vocal_pitch),
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                        Text(
+                            context.getString(R.string.smart_vocal_pitch_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = current.smartVocalPitch,
+                        onCheckedChange = {
+                            onPitchSettingsChange(current.copy(smartVocalPitch = it))
+                        },
                     )
                 }
             }

@@ -26,6 +26,7 @@
     <string name="pitch_shift">Pitch</string>
     <string name="more_actions">More actions</string>
     <string name="reset">Reset</string>
+    <string name="restore_previous_value">Restore</string>
     <string name="playback_range_from">From %1$s</string>
     <string name="playback_range_to">To %1$s</string>
     <string name="back_5_seconds">Back 5 seconds</string>
@@ -231,4 +232,15 @@
     <string name="tag_year">Year</string>
     <string name="tag_genre">Genre</string>
     <string name="file_name_from_tags">Use artist and title as file name</string>
+    <string name="pitch_settings">Pitch adjustment</string>
+    <string name="playback_speed">Speed</string>
+    <string name="pitch_step">Step</string>
+    <string name="pitch_step_whole">Whole</string>
+    <string name="pitch_step_half">Half</string>
+    <string name="pitch_step_quarter">Quarter</string>
+    <string name="pitch_unit">Unit</string>
+    <string name="pitch_unit_tone">Tone</string>
+    <string name="pitch_unit_semitone">Semitone</string>
+    <string name="smart_vocal_pitch">Smart vocal pitch</string>
+    <string name="smart_vocal_pitch_hint">Applies partial timbre correction to AI-separated vocals only. Music is unchanged.</string>
 </resources>

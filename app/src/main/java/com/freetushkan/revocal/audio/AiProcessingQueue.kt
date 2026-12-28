@@ -3,6 +3,7 @@ package com.freetushkan.revocal.audio
 import android.content.Context
 import android.net.Uri
 import android.os.SystemClock
+import android.os.PowerManager
 import androidx.media3.common.util.UnstableApi
 import com.freetushkan.revocal.util.AppLogger
 import kotlinx.coroutines.CancellationException
@@ -66,6 +67,7 @@ internal object AiProcessingQueue {
     private val stateLock = Any()
     private val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val taskJobs = mutableMapOf<String, Job>()
+    private var queueWakeLock: PowerManager.WakeLock? = null
     private val mutableTasks = MutableStateFlow<List<AiQueueTask>>(emptyList())
     private val mutableFailures = MutableStateFlow<Map<String, String>>(emptyMap())
 
@@ -110,6 +112,7 @@ internal object AiProcessingQueue {
         synchronized(stateLock) {
             mutableTasks.value = mutableTasks.value + task
             mutableFailures.value = mutableFailures.value - uri
+            acquireQueueWakeLockLocked(appContext)
         }
 
         val job = workerScope.launch(start = CoroutineStart.LAZY) {
@@ -250,7 +253,38 @@ internal object AiProcessingQueue {
         synchronized(stateLock) {
             mutableTasks.value = mutableTasks.value.filterNot { it.id == taskId }
             taskJobs.remove(taskId)
+            if (mutableTasks.value.isEmpty()) releaseQueueWakeLockLocked()
         }
+    }
+
+    /** Keep the CPU awake across queued jobs, including the gap between two tasks. */
+    private fun acquireQueueWakeLockLocked(context: Context) {
+        if (queueWakeLock?.isHeld == true) return
+        val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+        runCatching {
+            powerManager.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "ReVocal:AiQueue",
+            ).apply {
+                setReferenceCounted(false)
+                acquire(6L * 60L * 60L * 1_000L)
+            }
+        }.onSuccess { lock ->
+            queueWakeLock = lock
+            AppLogger.i("AI", "Queue wake lock acquired for ${mutableTasks.value.size} task(s).")
+        }.onFailure { error ->
+            AppLogger.e("AI", "Could not acquire the AI queue wake lock.", error)
+        }
+    }
+
+    private fun releaseQueueWakeLockLocked() {
+        val lock = queueWakeLock ?: return
+        if (lock.isHeld) {
+            runCatching { lock.release() }
+                .onFailure { error -> AppLogger.e("AI", "Could not release the AI queue wake lock.", error) }
+        }
+        queueWakeLock = null
+        AppLogger.i("AI", "Queue wake lock released; no queued tasks remain.")
     }
 
     private fun update(taskId: String, transform: (AiQueueTask) -> AiQueueTask) {

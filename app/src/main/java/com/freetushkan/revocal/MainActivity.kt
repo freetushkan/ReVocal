@@ -43,6 +43,7 @@ import com.freetushkan.revocal.audio.AudioExporter
 import com.freetushkan.revocal.data.AccentPalette
 import com.freetushkan.revocal.data.AppLanguage
 import com.freetushkan.revocal.data.AppThemeMode
+import com.freetushkan.revocal.data.PitchShiftSettings
 import com.freetushkan.revocal.data.LocaleContext
 import com.freetushkan.revocal.data.FileHistory
 import com.freetushkan.revocal.data.AudioLibraryStorage
@@ -155,6 +156,14 @@ private fun ReVocalApp(
     }
     var themeMode by remember {
         mutableStateOf(AppThemeMode.fromPreference(preferences.getString("theme", null)))
+    }
+    var pitchSettings by remember {
+        mutableStateOf(PitchShiftSettings.load(preferences))
+    }
+    fun changePitchSettings(requested: PitchShiftSettings) {
+        val normalized = requested.normalized()
+        pitchSettings = normalized
+        PitchShiftSettings.save(preferences, normalized)
     }
     var checkUpdatesOnStartup by remember {
         mutableStateOf(preferences.getBoolean("check_updates_on_startup", true))
@@ -527,6 +536,8 @@ private fun ReVocalApp(
                         onAccentChange = ::changeAccent,
                         themeMode = themeMode,
                         onThemeModeChange = ::changeTheme,
+                        pitchSettings = pitchSettings,
+                        onPitchSettingsChange = ::changePitchSettings,
                         exportSettings = exportSettings,
                         supportsOpusExport = supportsOpusExport,
                         onExportSettingsChange = ::changeExportSettings,
@@ -597,6 +608,7 @@ private fun ReVocalApp(
                                     .remove("mode:$uri")
                                     .remove("range-start:$uri")
                                     .remove("range-end:$uri")
+                                    .remove("pitch:$uri")
                                     .apply()
                                 scope.launch(Dispatchers.IO) {
                                     AiVocalRemover.deleteCachedOutput(context, Uri.parse(uri))
@@ -623,6 +635,7 @@ private fun ReVocalApp(
                         visible = isVisible,
                         openAiTab = activeTrackOpenAi,
                         exportSettings = exportSettings,
+                        pitchSettings = pitchSettings,
                         initialTrackTags = track.tags,
                         trackTagsEdited = track.tagsEdited,
                         onShowNotice = ::showAppNotice,

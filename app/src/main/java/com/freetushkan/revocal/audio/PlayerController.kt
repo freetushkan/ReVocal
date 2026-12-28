@@ -7,6 +7,7 @@ import android.util.Log
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.audio.AudioProcessorChain
 import androidx.media3.common.Player
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.SonicAudioProcessor
@@ -37,8 +38,20 @@ import kotlin.math.pow
  */
 @androidx.annotation.OptIn(markerClass = [ExperimentalApi::class])
 @UnstableApi
-class PlayerController(context: Context) {
+class PlayerController(
+    context: Context,
+    smartVocalPitch: Boolean = false,
+) {
     private val appContext = context.applicationContext
+    private var smartVocalPitchEnabled = smartVocalPitch && SignalsmithPitchNative.isAvailable()
+    private val smartVocalPitchActive: Boolean
+        get() = smartVocalPitchEnabled && currentPitchHalves != 0
+
+    init {
+        if (smartVocalPitch && !smartVocalPitchEnabled) {
+            AppLogger.w("Audio", "Smart vocal pitch was requested but the native processor is unavailable.")
+        }
+    }
     private val centerProcessor = CenterChannelAudioProcessor()
 
     /** Source timeline / audible source player in Original and Fast modes. */
@@ -64,6 +77,7 @@ class PlayerController(context: Context) {
     private var playbackRequested = false
     private var playerGeneration = 0L
     private var currentPitchHalves = 0
+    private var currentPlaybackSpeed = 1f
     private var currentVocalReduction = DEFAULT_VOCAL_REDUCTION
     private var musicVolume = 1f
     private var vocalsVolume = 1f
@@ -73,6 +87,10 @@ class PlayerController(context: Context) {
     private var stemClockStartedAtMs = 0L
     private var stemLoadedEndMs = 0L
     private var stemsInsideAvailableRange = false
+    private var compositionHasReachedReady = false
+    private var compositionLastProgressPositionMs = C.TIME_UNSET
+    private var compositionLastProgressAtMs = 0L
+    private var compositionRecoveryAttempts = 0
 
     val isPlaying: Boolean
         get() = if (stemTimelineEnabled) playbackRequested else player?.isPlaying == true
@@ -146,6 +164,7 @@ class PlayerController(context: Context) {
             }
         }
         playbackRequested = playWhenReady
+        resetCompositionRecoveryState()
         currentUri = timelineUri
         currentMusicUris = musicUris.toList()
         currentVocalsUris = vocalsUris.toList()
@@ -210,6 +229,7 @@ class PlayerController(context: Context) {
         }
 
         playbackRequested = playWhenReady
+        resetCompositionRecoveryState()
         currentUri = timelineUri
         currentMusicUris = emptyList()
         currentVocalsUris = emptyList()
@@ -276,7 +296,11 @@ class PlayerController(context: Context) {
         }
         val generation = ++playerGeneration
         releasePlayers()
-        val start = clampPlaybackPosition(startPositionMs.toLong())
+        val requestedStart = clampPlaybackPosition(startPositionMs.toLong())
+        val start = safeCompositionPosition(requestedStart)
+        if (start != requestedStart) {
+            AppLogger.d("Audio", "Moved AI preview start to item boundary: $requestedStart -> $start")
+        }
         val rangeDurationMs = (stemRangeEndMs - stemRangeStartMs).coerceAtLeast(1L)
         val durationUs = rangeDurationMs * 1_000L
         stemClockPositionMs = start
@@ -291,23 +315,31 @@ class PlayerController(context: Context) {
         musicGainProcessors = musicGains
         vocalsGainProcessors = vocalsGains
 
-        // CompositionPlayer 1.11.1 does not support PlaybackParameters. Apply the same
-        // pitch-preserving time stretch to both inputs before they enter the shared mixer.
+        // One CompositionPlayer keeps the shared timeline/mixer. Music stays on its current
+        // Sonic path; optional formant-aware processing replaces pitch shifting on AI vocals.
         val pitchRatio = playbackParameters().pitch
+        val smartPitchActive = smartVocalPitchActive
         fun editedStem(
             uri: String,
             gainProcessors: MutableList<StemGainAudioProcessor>,
             targetVolume: Float,
             durationUs: Long,
+            isVocalStem: Boolean,
         ): EditedMediaItem {
             val gainProcessor = StemGainAudioProcessor(targetVolume)
             gainProcessors += gainProcessor
+            val processors = mutableListOf<AudioProcessor>()
+            if (smartPitchActive && isVocalStem) {
+                processors += VocalFormantPitchAudioProcessor(currentPitchHalves)
+            }
             val pitchProcessor = SonicAudioProcessor().apply {
                 setSpeed(1f)
-                setPitch(pitchRatio)
+                setPitch(if (smartPitchActive && isVocalStem) 1f else pitchRatio)
             }
+            processors += pitchProcessor
+            processors += gainProcessor
             return EditedMediaItem.Builder(MediaItem.fromUri(uri))
-                .setEffects(Effects(listOf(pitchProcessor, gainProcessor), emptyList()))
+                .setEffects(Effects(processors, emptyList()))
                 .setDurationUs(durationUs)
                 .build()
         }
@@ -323,7 +355,7 @@ class PlayerController(context: Context) {
                     } else {
                         musicSegmentDurationsUs[index]
                     }
-                    editedStem(itemUri, musicGains, musicVolume, itemDurationUs)
+                    editedStem(itemUri, musicGains, musicVolume, itemDurationUs, isVocalStem = false)
                 },
             ),
             EditedMediaItemSequence.withAudioFrom(
@@ -333,7 +365,7 @@ class PlayerController(context: Context) {
                     } else {
                         vocalsSegmentDurationsUs[index]
                     }
-                    editedStem(itemUri, vocalsGains, vocalsVolume, itemDurationUs)
+                    editedStem(itemUri, vocalsGains, vocalsVolume, itemDurationUs, isVocalStem = true)
                 },
             ),
         )
@@ -345,7 +377,8 @@ class PlayerController(context: Context) {
             "Audio",
             "AI composition open: rangeMs=$stemRangeStartMs..$stemRangeEndMs " +
                 "startMs=$start compositionPositionMs=$compositionStartMs " +
-                "musicVolume=$musicVolume vocalsVolume=$vocalsVolume pitchHalves=$currentPitchHalves",
+                "musicVolume=$musicVolume vocalsVolume=$vocalsVolume pitchHalves=$currentPitchHalves " +
+                "playbackSpeed=$currentPlaybackSpeed",
         )
         launchCompositionPlayer(composition, generation, compositionStartMs)
     }
@@ -359,13 +392,17 @@ class PlayerController(context: Context) {
         releasePlayers()
         currentDurationMs = sourceDurationMs
         val durationMs = sourceDurationMs.toLong()
-        val start = startPositionMs.toLong().coerceIn(
+        val requestedStart = startPositionMs.toLong().coerceIn(
             0L,
             (durationMs - 1L).coerceAtLeast(0L),
         )
         stemRangeStartMs = 0L
         stemRangeEndMs = durationMs
         stemLoadedEndMs = durationMs
+        val start = safeCompositionPosition(requestedStart)
+        if (start != requestedStart) {
+            AppLogger.d("Audio", "Moved AI composite start to item boundary: $requestedStart -> $start")
+        }
         stemClockPositionMs = start
         stemClockStartedAtMs = if (playbackRequested) SystemClock.elapsedRealtime() else 0L
         stemsInsideAvailableRange = true
@@ -375,6 +412,7 @@ class PlayerController(context: Context) {
         musicGainProcessors = musicGains
         vocalsGainProcessors = vocalsGains
         val pitchRatio = playbackParameters().pitch
+        val smartPitchActive = smartVocalPitchActive
 
         fun sourceItem(startMs: Int, endMs: Int, gain: Float): EditedMediaItem {
             require(endMs > startMs)
@@ -418,15 +456,21 @@ class PlayerController(context: Context) {
                         .build(),
                 )
                 .build()
+            val processors = mutableListOf<AudioProcessor>()
+            if (smartPitchActive && !isMusic) {
+                processors += VocalFormantPitchAudioProcessor(currentPitchHalves)
+            }
             val pitchProcessor = SonicAudioProcessor().apply {
                 setSpeed(1f)
-                setPitch(pitchRatio)
+                setPitch(if (smartPitchActive && !isMusic) 1f else pitchRatio)
             }
             val gainProcessor = StemGainAudioProcessor(if (isMusic) musicVolume else vocalsVolume)
             if (isMusic) musicGains += gainProcessor else vocalsGains += gainProcessor
+            processors += pitchProcessor
+            processors += gainProcessor
             return EditedMediaItem.Builder(mediaItem)
                 .setRemoveVideo(true)
-                .setEffects(Effects(listOf(pitchProcessor, gainProcessor), emptyList()))
+                .setEffects(Effects(processors, emptyList()))
                 .setDurationUs(mediaDurationUs)
                 .build()
         }
@@ -463,7 +507,8 @@ class PlayerController(context: Context) {
         AppLogger.i(
             "Audio",
             "AI composite open: durationMs=$sourceDurationMs intervals=${segments.size} " +
-                "startMs=$start musicGain=$musicVolume vocalsGain=$vocalsVolume pitchHalves=$currentPitchHalves",
+                "startMs=$start musicGain=$musicVolume vocalsGain=$vocalsVolume pitchHalves=$currentPitchHalves " +
+                "playbackSpeed=$currentPlaybackSpeed",
         )
         launchCompositionPlayer(composition, generation, start)
     }
@@ -480,13 +525,23 @@ class PlayerController(context: Context) {
         val audioOutputProvider = AudioTrackAudioOutputProvider.Builder(appContext)
             .setAudioTrackBufferSizeProvider(audioTrackBufferSizeProvider)
             .build()
+        // Time-stretch the already mixed music/vocal output once. The custom chain
+        // also maps playout duration back to media duration so CompositionPlayer's
+        // timeline remains aligned when speed differs from 1x.
+        val compositionSpeedChain = CompositionPlaybackSpeedAudioProcessorChain(currentPlaybackSpeed)
         val audioSink = DefaultAudioSink.Builder(appContext)
             .setAudioOutputProvider(audioOutputProvider)
+            .setAudioProcessorChain(compositionSpeedChain)
             .build()
         val audioMixerFactory = LowLatencyAudioMixerFactory(bufferSizeMs = MIXER_BUFFER_DURATION_MS)
+        compositionHasReachedReady = false
+        compositionLastProgressPositionMs = C.TIME_UNSET
+        compositionLastProgressAtMs = 0L
+
         val compositionPlayerInstance = CompositionPlayer.Builder(appContext)
             .setAudioSink(audioSink)
             .setAudioMixerFactory(audioMixerFactory)
+            .setPerStreamMediaProgressionEnabled(true)
             .build()
         compositionPlayer = compositionPlayerInstance
         var prepared = false
@@ -507,6 +562,11 @@ class PlayerController(context: Context) {
                         "playWhenReady=${compositionPlayerInstance.playWhenReady} " +
                         "isPlaying=${compositionPlayerInstance.isPlaying} loading=${compositionPlayerInstance.isLoading}",
                 )
+                if (playbackState == Player.STATE_READY) {
+                    compositionHasReachedReady = true
+                    compositionLastProgressPositionMs = compositionPlayerInstance.currentPosition
+                    compositionLastProgressAtMs = SystemClock.elapsedRealtime()
+                }
                 if (playbackState == Player.STATE_READY && !prepared) {
                     prepared = true
                     if (stemsInsideAvailableRange) {
@@ -743,7 +803,7 @@ class PlayerController(context: Context) {
             val target = if (current < playbackLoopStartMs.toLong() || current >= end) {
                 playbackLoopStartMs.toLong()
             } else current
-            stemClockPositionMs = clampPlaybackPosition(target)
+            stemClockPositionMs = safeCompositionPosition(clampPlaybackPosition(target))
             playbackRequested = true
             synchronizeStems(stemClockPositionMs, forceSeek = true)
             stemClockStartedAtMs = SystemClock.elapsedRealtime()
@@ -818,7 +878,17 @@ class PlayerController(context: Context) {
         if (stemTimelineEnabled) {
             if (!playbackRequested) return
             refreshStemPlayersAtAvailableBoundary()
+            if (recoverStalledComposition()) return
             val timelinePosition = currentStemTimelinePosition()
+            val safeBoundaryPosition = safeCompositionPosition(timelinePosition)
+            if (safeBoundaryPosition != timelinePosition) {
+                AppLogger.d(
+                    "Audio",
+                    "Skipping the final boundary window: $timelinePosition -> $safeBoundaryPosition",
+                )
+                seekPlayersTo(safeBoundaryPosition)
+                return
+            }
             val inAvailableRange = timelinePosition >= stemRangeStartMs &&
                 timelinePosition < stemRangeEndMs
             if (inAvailableRange && !stemsInsideAvailableRange) {
@@ -862,36 +932,66 @@ class PlayerController(context: Context) {
         vocalsGainProcessors.forEach { it.setGain(vocalsVolume) }
     }
 
+    fun setSmartVocalPitch(enabled: Boolean) {
+        val processorAvailable = !enabled || SignalsmithPitchNative.isAvailable()
+        val nextEnabled = enabled && processorAvailable
+        if (enabled && !processorAvailable) {
+            AppLogger.w("Audio", "Smart vocal pitch was requested but the native processor is unavailable.")
+        }
+        if (nextEnabled == smartVocalPitchEnabled) return
+
+        // Rebuild the active AI stem pipeline at its current source position so
+        // changing this app setting takes effect without restarting the track.
+        val stemPosition = if (currentPitchHalves != 0) currentStemTimelinePositionOrNull() else null
+        smartVocalPitchEnabled = nextEnabled
+        AppLogger.i("Audio", "Smart vocal pitch enabled=$smartVocalPitchEnabled")
+        stemPosition?.let(::rebuildStemPlayerAt)
+    }
+
     fun setPitchHalves(halves: Int) {
         val nextPitch = halves.coerceIn(-MAX_HALF_SEMITONES, MAX_HALF_SEMITONES)
         if (nextPitch == currentPitchHalves) return
+        val stemPosition = currentStemTimelinePositionOrNull()
 
         currentPitchHalves = nextPitch
         player?.setPlaybackParameters(playbackParameters())
+        stemPosition?.let(::rebuildStemPlayerAt)
+    }
 
-        if (!stemTimelineEnabled) return
+    fun setPlaybackSpeed(speed: Float) {
+        val nextSpeed = speed.coerceIn(MIN_PLAYBACK_SPEED, MAX_PLAYBACK_SPEED)
+        if (nextSpeed == currentPlaybackSpeed) return
+        val stemPosition = currentStemTimelinePositionOrNull()
+
+        currentPlaybackSpeed = nextSpeed
+        player?.setPlaybackParameters(playbackParameters())
+        stemPosition?.let(::rebuildStemPlayerAt)
+    }
+
+    private fun currentStemTimelinePositionOrNull(): Int? =
+        if (stemTimelineEnabled) {
+            currentStemTimelinePosition()
+                .coerceIn(0L, Int.MAX_VALUE.toLong())
+                .toInt()
+        } else {
+            null
+        }
+
+    private fun rebuildStemPlayerAt(positionMs: Int) {
         if (compositeTimelineEnabled) {
-            val currentPosition = currentStemTimelinePosition()
-                .coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
-            createCompositePlayer(currentCompositeSegments, currentDurationMs, currentPosition)
+            createCompositePlayer(currentCompositeSegments, currentDurationMs, positionMs)
             return
         }
-        val musicUris = currentMusicUris
-        val vocalsUris = currentVocalsUris
-        if (musicUris.isEmpty() || vocalsUris.isEmpty()) return
+        if (currentMusicUris.isEmpty() || currentVocalsUris.isEmpty()) return
 
-        // Recreate both Sonic processors together at the current source position.
-        // This drains/reinitializes their processing pipelines without splitting the
-        // common composition timeline or allowing the stems to drift apart.
-        val currentPosition = currentStemTimelinePosition()
-            .coerceIn(0L, Int.MAX_VALUE.toLong())
-            .toInt()
+        // Recreate both Sonic pipelines at the same source position, keeping
+        // pitch and playback speed identical for all music and vocal segments.
         createCompositionPlayer(
-            musicUris,
-            vocalsUris,
+            currentMusicUris,
+            currentVocalsUris,
             currentMusicSegmentDurationsUs,
             currentVocalsSegmentDurationsUs,
-            currentPosition,
+            positionMs,
         )
     }
 
@@ -910,6 +1010,7 @@ class PlayerController(context: Context) {
         onPreparedCallback = null
         onPlaybackErrorCallback = null
         currentDurationMs = 0
+        resetCompositionRecoveryState()
         stemClockPositionMs = 0L
         stemClockStartedAtMs = 0L
         stemLoadedEndMs = 0L
@@ -933,9 +1034,114 @@ class PlayerController(context: Context) {
         return positionMs.coerceIn(start, (end - 1L).coerceAtLeast(start))
     }
 
+    private fun resetCompositionRecoveryState() {
+        compositionHasReachedReady = false
+        compositionLastProgressPositionMs = C.TIME_UNSET
+        compositionLastProgressAtMs = 0L
+        compositionRecoveryAttempts = 0
+    }
+
+    private fun compositionItemBoundariesMs(): List<Long> {
+        val boundaries = mutableListOf<Long>()
+        if (compositeTimelineEnabled) {
+            var sourceCursorMs = 0L
+            var compositionCursorMs = 0L
+            currentCompositeSegments.sortedBy { it.rangeStartMs }.forEach { segment ->
+                val gapMs = (segment.rangeStartMs.toLong() - sourceCursorMs).coerceAtLeast(0L)
+                if (gapMs > 0L) {
+                    compositionCursorMs += gapMs
+                    boundaries += compositionCursorMs
+                }
+                compositionCursorMs += (segment.rangeEndMs - segment.rangeStartMs).toLong().coerceAtLeast(0L)
+                boundaries += compositionCursorMs
+                sourceCursorMs = segment.rangeEndMs.toLong()
+            }
+        } else if (currentMusicUris.size > 1) {
+            fun appendBoundaries(durationsUs: List<Long>) {
+                var cursorMs = stemRangeStartMs
+                durationsUs.forEachIndexed { index, durationUs ->
+                    cursorMs += (durationUs / 1_000L).coerceAtLeast(1L)
+                    if (index < durationsUs.lastIndex) boundaries += cursorMs
+                }
+            }
+            appendBoundaries(currentMusicSegmentDurationsUs)
+            appendBoundaries(currentVocalsSegmentDurationsUs)
+        }
+        return boundaries.distinct().sorted()
+    }
+
+    /**
+     * Avoid seeking into the final 120 ms before a sequence-item transition.
+     * Media3 1.11.1 can leave CompositionPlayer waiting for the next stream there.
+     */
+    private fun safeCompositionPosition(positionMs: Long): Long {
+        val loopEnd = playbackLoopEndMs.toLong().coerceAtMost(
+            currentDurationMs.takeIf { it > 0 }?.toLong() ?: Long.MAX_VALUE,
+        )
+        val nextBoundary = compositionItemBoundariesMs().firstOrNull { boundary ->
+            boundary > positionMs &&
+                boundary < loopEnd &&
+                boundary - positionMs <= COMPOSITION_ITEM_BOUNDARY_GUARD_MS
+        }
+        return nextBoundary ?: positionMs
+    }
+
+    private fun recoverStalledComposition(): Boolean {
+        val composition = compositionPlayer ?: return false
+        if (!playbackRequested || !composition.playWhenReady || !compositionHasReachedReady) return false
+        if (composition.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) return false
+
+        val state = composition.playbackState
+        if (state != Player.STATE_READY && state != Player.STATE_BUFFERING) return false
+
+        val now = SystemClock.elapsedRealtime()
+        val position = composition.currentPosition.coerceAtLeast(0L)
+        if (position != compositionLastProgressPositionMs) {
+            compositionLastProgressPositionMs = position
+            compositionLastProgressAtMs = now
+            return false
+        }
+        if (compositionLastProgressAtMs <= 0L ||
+            now - compositionLastProgressAtMs < COMPOSITION_STALL_TIMEOUT_MS ||
+            compositionRecoveryAttempts >= MAX_COMPOSITION_RECOVERY_ATTEMPTS
+        ) {
+            return false
+        }
+
+        val sourcePosition = stemRangeStartMs + position
+        if (sourcePosition >= stemRangeEndMs - COMPOSITION_END_GUARD_MS) return false
+
+        val requestedRecoveryPosition = clampPlaybackPosition(
+            sourcePosition + COMPOSITION_RECOVERY_SEEK_OFFSET_MS,
+        )
+        val recoveryPosition = safeCompositionPosition(requestedRecoveryPosition)
+        if (recoveryPosition <= sourcePosition) return false
+
+        compositionRecoveryAttempts++
+        AppLogger.w(
+            "Audio",
+            "AI composition stopped advancing near " + sourcePosition + "ms; rebuilding at " +
+                recoveryPosition + "ms (attempt " + compositionRecoveryAttempts + ").",
+        )
+        if (compositeTimelineEnabled) {
+            createCompositePlayer(currentCompositeSegments, currentDurationMs, recoveryPosition.toInt())
+        } else if (currentMusicUris.isNotEmpty() && currentVocalsUris.isNotEmpty()) {
+            createCompositionPlayer(
+                currentMusicUris,
+                currentVocalsUris,
+                currentMusicSegmentDurationsUs,
+                currentVocalsSegmentDurationsUs,
+                recoveryPosition.toInt(),
+            )
+        } else {
+            return false
+        }
+        return true
+    }
+
     private fun seekPlayersTo(positionMs: Long) {
         if (stemTimelineEnabled) {
-            stemClockPositionMs = clampPlaybackPosition(positionMs)
+            stemClockPositionMs = safeCompositionPosition(clampPlaybackPosition(positionMs))
             stemClockStartedAtMs = if (playbackRequested) SystemClock.elapsedRealtime() else 0L
             synchronizeStems(stemClockPositionMs, forceSeek = true)
         } else {
@@ -955,7 +1161,7 @@ class PlayerController(context: Context) {
             stemRangeStartMs + composition.currentPosition.coerceAtLeast(0L)
         } else if (stemClockStartedAtMs > 0L) {
             val elapsed = (SystemClock.elapsedRealtime() - stemClockStartedAtMs).coerceAtLeast(0L)
-            stemClockPositionMs + elapsed
+            stemClockPositionMs + (elapsed * currentPlaybackSpeed).toLong()
         } else {
             stemClockPositionMs
         }
@@ -973,14 +1179,21 @@ class PlayerController(context: Context) {
     }
 
     private fun playbackParameters(): PlaybackParameters =
-        PlaybackParameters(1f, 2f.pow(currentPitchHalves / 24f))
+        PlaybackParameters(currentPlaybackSpeed, 2f.pow(currentPitchHalves / 24f))
 
     private companion object {
         const val TAG = "PlayerController"
         const val MAX_HALF_SEMITONES = 24
+        const val MIN_PLAYBACK_SPEED = 0.75f
+        const val MAX_PLAYBACK_SPEED = 1.25f
         const val DEFAULT_VOCAL_REDUCTION = 1f
         const val LOOP_TRIGGER_LEAD_MS = 35L
-        const val MIXER_BUFFER_DURATION_MS = 100
-        const val AUDIO_TRACK_BUFFER_DURATION_US = 150_000
+        const val MIXER_BUFFER_DURATION_MS = 200
+        const val AUDIO_TRACK_BUFFER_DURATION_US = 200_000
+        const val COMPOSITION_ITEM_BOUNDARY_GUARD_MS = 120L
+        const val COMPOSITION_STALL_TIMEOUT_MS = 1_500L
+        const val COMPOSITION_RECOVERY_SEEK_OFFSET_MS = 120L
+        const val COMPOSITION_END_GUARD_MS = 250L
+        const val MAX_COMPOSITION_RECOVERY_ATTEMPTS = 1
     }
 }
